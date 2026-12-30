@@ -1,0 +1,94 @@
+{
+  "versi": "v0.1.0",
+  "repo": "Ruselmi/asteros",
+  "paket": [
+    {
+      "id": "inti",
+      "nama": "Inti AsterOS",
+      "deskripsi": "Shell + backend Rust + sidecar Node. Wajib.",
+      "wajib": true,
+      "bawaan": true,
+      "berkas": "asteros-inti-v0.1.0.tar.gz",
+      "ukuran": 693314,
+      "sha256": "c46658048067ecb0a126652e7af2d4fc6659d226c3c8859d7409225ba2f6b457",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-inti-v0.1.0.tar.gz"
+    },
+    {
+      "id": "linux-minimal",
+      "nama": "Linux minimal",
+      "deskripsi": "unkernel + Alpine/Buildroot + container. Terminal & aplikasi Linux.",
+      "wajib": false,
+      "bawaan": true,
+      "berkas": "asteros-linux-minimal-v0.1.0.tar.gz",
+      "ukuran": 40262936,
+      "sha256": "75f6d374ba6bbad0dbc7c16a18c2c6b4b1486fbcedb09ad64e35d2ae9bd57739",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-linux-minimal-v0.1.0.tar.gz"
+    },
+    {
+      "id": "dev",
+      "nama": "Developer",
+      "deskripsi": "Node.js, npm, Python, git, curl, nano (cache apk; dependensi lain dari mirror Alpine).",
+      "wajib": false,
+      "bawaan": false,
+      "berkas": "asteros-dev-v0.1.0.tar.gz",
+      "ukuran": 37292038,
+      "sha256": "4e325ef4a4e44ae0d1495ed1cff9e12678093b482337795de65382dd21d1997d",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-dev-v0.1.0.tar.gz"
+    },
+    {
+      "id": "tinydroid",
+      "nama": "Android (Tinydroid)",
+      "deskripsi": "Runtime APK API 30. Lisensi PolyForm Noncommercial.",
+      "wajib": false,
+      "bawaan": false,
+      "berkas": "asteros-tinydroid-v0.1.0.tar.gz",
+      "ukuran": 49985865,
+      "sha256": "8115a47dc32d0930e31b8aa9a2e17bbf7b4cd187d5fcfdc9a190351802169bc5",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-tinydroid-v0.1.0.tar.gz"
+    },
+    {
+      "id": "browser-chromium",
+      "nama": "Browser Chromium",
+      "deskripsi": "chrome-headless-shell untuk situs berat.",
+      "wajib": false,
+      "bawaan": false,
+      "berkas": "asteros-browser-chromium-v0.1.0.tar.gz",
+      "ukuran": 119984602,
+      "sha256": "d01b9020abc84c47a43c90a7eaceb3f4043964d9a9377cf65e6a47a667546f7b",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-browser-chromium-v0.1.0.tar.gz"
+    },
+    {
+      "id": "browser-servo",
+      "nama": "Browser Servo",
+      "deskripsi": "Mesin Servo eksperimental.",
+      "wajib": false,
+      "bawaan": false,
+      "berkas": "asteros-browser-servo-v0.1.0.tar.gz",
+      "ukuran": 49858842,
+      "sha256": "a919a560d63fa2a104584cd4b33f1c47970b2680477198c9aaf72db274ebb161",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-browser-servo-v0.1.0.tar.gz"
+    },
+    {
+      "id": "artcraft-office",
+      "nama": "Office ArtCraft (Word/Grid/DeckCraft)",
+      "deskripsi": "Pengganti LibreOffice: WordCraft/GridCraft/DeckCraft WASM lokal (alpha, MIT/Apache). Butuh WebGPU/WebGL2; bukan untuk guest Alpine musl.",
+      "wajib": false,
+      "bawaan": false,
+      "berkas": "asteros-artcraft-office-v0.1.0.tar.gz",
+      "ukuran": 86864242,
+      "sha256": "6d9180063574d3b70032cfaf782c8d41d769b7ee65689802da22a4a9e9ece596",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-artcraft-office-v0.1.0.tar.gz"
+    },
+    {
+      "id": "media",
+      "nama": "Media & alat",
+      "deskripsi": "Resep ffmpeg/ImageMagick/sqlite/jq/ripgrep/htop; guest mengunduh dari mirror Alpine.",
+      "wajib": false,
+      "bawaan": false,
+      "berkas": "asteros-media-v0.1.0.tar.gz",
+      "ukuran": 253,
+      "sha256": "7a544e23330342cdb0aa5c1ee69bfb14b35d0218e0a53e4022e41441f315bb60",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-media-v0.1.0.tar.gz"
+    }
+  ]
+}

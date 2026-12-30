@@ -1,0 +1,77 @@
+name: Build EXE + APK + Linux
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build backend + installer (EXE)
+        shell: bash
+        run: |
+          (cd backend-rust && cargo build --release)
+          (cd installer && cargo build --release)
+          mkdir -p out
+          cp backend-rust/target/release/asteros-backend.exe out/
+          cp installer/target/release/asteros-installer.exe out/
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-windows, path: out/ }
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: "out/*.exe" }
+  tauri-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build host Tauri (WebView2 native)
+        shell: bash
+        run: |
+          cd host-tauri/src-tauri && cargo build --release
+          mkdir -p ../../out && cp target/release/asteros-host.exe ../../out/ || cp target/release/*.exe ../../out/
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-tauri-windows, path: out/ }
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: "out/*.exe" }
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Build APK host (debug-signed, untuk uji)
+        run: |
+          cd android-host && gradle assembleDebug --no-daemon
+          mkdir -p ../out
+          cp app/build/outputs/apk/debug/app-debug.apk ../out/asteros-host-debug.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-android, path: out/ }
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: "out/*.apk" }
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build backend + installer (Linux)
+        run: |
+          (cd backend-rust && cargo build --release)
+          (cd installer && cargo build --release)
+          mkdir -p out
+          cp backend-rust/target/release/asteros-backend out/asteros-backend-linux-x86_64
+          cp installer/target/release/asteros-installer out/asteros-installer-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-linux, path: out/ }
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: "out/*" }

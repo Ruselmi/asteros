@@ -1,0 +1,16 @@
+[package]
+name = "asteros-installer"
+version = "0.1.0"
+edition = "2021"
+
+# Stub super ringan: unduh via curl sistem (resume -C -), ekstrak via tar sistem,
+# SHA-256 implementasi sendiri. Satu-satunya dependensi: serde_json.
+[dependencies]
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

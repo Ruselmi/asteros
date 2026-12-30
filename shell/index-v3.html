@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AsterOS</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+:root{--accent:#1ed760;--glass:rgba(18,24,20,.72);--glass2:rgba(28,36,31,.82);--text:#eef5f0;--muted:#9db3a6;--line:rgba(255,255,255,.12);--radius:18px}
+html,body{height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--text)}
+body{background:radial-gradient(900px 600px at 15% 10%,#14532d55,transparent 60%),radial-gradient(800px 600px at 85% 90%,#0e749055,transparent 60%),linear-gradient(160deg,#07120c,#0a1a12 55%,#061018)}
+#desktop{position:fixed;inset:0 0 64px 0}
+#icons{position:absolute;top:18px;left:18px;display:grid;gap:14px}
+.dicon{width:76px;padding:10px 4px;border-radius:14px;text-align:center;cursor:pointer;border:1px solid transparent;background:none;color:var(--text);font:inherit}
+.dicon:hover{background:rgba(255,255,255,.08);border-color:var(--line)}
+.dicon .glyph{font-size:30px;display:block;line-height:1.2}
+.dicon span{font-size:12px;color:var(--muted)}
+#brand{position:absolute;right:22px;top:18px;text-align:right;pointer-events:none}
+#brand h1{font-size:30px;letter-spacing:.5px}
+#brand h1 b{color:var(--accent)}
+#brand p{color:var(--muted);font-size:13px;margin-top:2px}
+.win{position:absolute;display:flex;flex-direction:column;background:var(--glass);backdrop-filter:blur(22px) saturate(1.6);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 24px 60px rgba(0,0,0,.5);overflow:hidden;min-width:260px;min-height:180px}
+.win.focused{border-color:rgba(30,215,96,.45)}
+.win.pip{border-radius:14px;box-shadow:0 16px 44px rgba(0,0,0,.6);border-color:rgba(30,215,96,.6)}
+.titlebar{display:flex;align-items:center;gap:8px;padding:9px 12px;background:rgba(255,255,255,.05);cursor:grab;user-select:none;touch-action:none;flex:none}
+.titlebar:active{cursor:grabbing}
+.titlebar .t{flex:1;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.titlebar .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}
+.tbtn{width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--text);cursor:pointer;font-size:13px;flex:none}
+.tbtn:hover{background:rgba(255,255,255,.14)}
+.body{flex:1;overflow:auto;padding:14px;font-size:14px;line-height:1.55}
+.resize{position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none}
+.resize:after{content:"";position:absolute;right:5px;bottom:5px;width:10px;height:10px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);border-radius:2px}
+#taskbar{position:fixed;left:10px;right:10px;bottom:10px;height:54px;display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--glass2);backdrop-filter:blur(22px) saturate(1.6);border:1px solid var(--line);border-radius:18px;z-index:9999}
+#start{width:42px;height:42px;border-radius:13px;border:none;background:linear-gradient(145deg,#22c55e,#0e7490);color:#fff;font-size:20px;cursor:pointer;flex:none}
+#tasks{display:flex;gap:6px;flex:1;overflow-x:auto;scrollbar-width:none}
+#tasks::-webkit-scrollbar{display:none}
+.task{display:flex;align-items:center;gap:7px;padding:8px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--text);cursor:pointer;font:inherit;font-size:13px;white-space:nowrap}
+.task.active{background:rgba(30,215,96,.18);border-color:rgba(30,215,96,.5)}
+.task .alive{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.task.bg{opacity:.65}
+#tray{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:13px;flex:none}
+#clock{color:var(--text);font-weight:600}
+#launcher{position:fixed;left:10px;bottom:74px;width:min(430px,calc(100vw - 20px));max-height:min(560px,calc(100vh - 100px));overflow:auto;background:var(--glass2);backdrop-filter:blur(26px) saturate(1.7);border:1px solid var(--line);border-radius:22px;padding:18px;z-index:10000;display:none}
+#launcher.open{display:block}
+#launcher h2{font-size:17px;margin-bottom:4px}
+#launcher .sub{color:var(--muted);font-size:13px;margin-bottom:14px}
+.apps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.app{padding:14px 4px;border-radius:16px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--text);cursor:pointer;font:inherit;text-align:center}
+.app:hover{background:rgba(30,215,96,.14)}
+.app .glyph{font-size:28px;display:block}
+.app span{font-size:12px}
+.modes{display:flex;gap:8px;margin-top:16px}
+.modes button{flex:1;padding:10px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--text);cursor:pointer;font:inherit;font-size:13px}
+.modes button.on{background:rgba(30,215,96,.2);border-color:var(--accent)}
+.term{background:#050a07;color:#b7f4c9;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;padding:12px;height:100%;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.term .in{display:flex;gap:6px}
+.term input{flex:1;background:none;border:none;outline:none;color:#eaffef;font:inherit}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px}
+.kv dt{color:var(--muted)}
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;background:rgba(30,215,96,.16);border:1px solid rgba(30,215,96,.45);font-size:12px}
+.files{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:10px}
+.file{padding:14px 4px;text-align:center;border-radius:14px;border:1px solid var(--line);background:rgba(255,255,255,.04);font-size:12.5px}
+.file .glyph{font-size:26px;display:block}
+.drop{border:2px dashed rgba(30,215,96,.5);border-radius:16px;padding:26px;text-align:center;color:var(--muted)}
+.drop.over{background:rgba(30,215,96,.12);color:var(--text)}
+.switch{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.switch input{width:20px;height:20px;accent-color:var(--accent)}
+body.phone #desktop{inset:0 0 64px 0}
+body.phone .win{left:0!important;top:0!important;width:100%!important;height:100%!important;border-radius:0}
+body.phone .win.pip{left:auto!important;top:auto!important;right:12px;bottom:12px;width:46vw!important;height:30vh!important;border-radius:14px}
+body.phone #icons{grid-template-columns:repeat(4,1fr);left:10px;right:10px}
+body.phone #brand,body.phone .widget{display:none}
+body.phone #sbdate{display:none}
+@media (prefers-reduced-motion:no-preference){.win{animation:pop .22s ease}@keyframes pop{from{opacity:0;transform:scale(.97)}}}
+/* ===== Googlebook layout: status bar atas, taskbar tengah, quick settings ===== */
+#statusbar{position:fixed;top:0;left:0;right:0;height:40px;display:flex;align-items:center;gap:14px;padding:0 16px;z-index:9998;font-size:13px;background:rgba(10,16,13,.55);backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}
+#statusbar .sp{flex:1}
+#statusbar button{background:none;border:none;color:var(--text);font:inherit;cursor:pointer;padding:6px 8px;border-radius:10px}
+#statusbar button:hover{background:rgba(255,255,255,.1)}
+#desktop{inset:40px 0 76px 0}
+#taskbar{left:50%;right:auto;transform:translateX(-50%);width:min(760px,calc(100vw - 20px));justify-content:center}
+#quick{position:fixed;top:48px;right:10px;width:min(360px,calc(100vw - 20px));background:var(--glass2);backdrop-filter:blur(26px) saturate(1.7);border:1px solid var(--line);border-radius:24px;padding:16px;z-index:10000;display:none}
+#quick.open{display:block}
+#quick h3{font-size:15px;margin-bottom:10px}
+.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.qtile{padding:14px;border-radius:18px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--text);cursor:pointer;font:inherit;text-align:left;font-size:13px}
+.qtile.on{background:rgba(30,215,96,.22);border-color:var(--accent)}
+.widget{position:absolute;background:var(--glass);backdrop-filter:blur(20px);border:1px solid var(--line);border-radius:24px;padding:16px;width:250px}
+#wclock{right:22px;top:64px}
+#wclock .big{font-size:42px;font-weight:700;line-height:1}
+#wclock p{color:var(--muted);font-size:13px;margin-top:4px}
+#wstat{right:22px;top:210px;font-size:13px;color:var(--muted);line-height:1.7}
+#wstat b{color:var(--text)}
+/* ===== Material 3 Expressive: tonal solid, shape morph, spring ===== */
+body.m3e{--glass:#16211a;--glass2:#1b2920;--line:rgba(190,230,205,.16)}
+body.m3e .win,body.m3e #taskbar,body.m3e #launcher,body.m3e #quick,body.m3e .widget{backdrop-filter:none}
+body.m3e .win{border-radius:28px}
+body.m3e .titlebar{background:#223528}
+body.m3e .task,body.m3e .app,body.m3e .qtile{border-radius:999px}
+body.m3e #start{border-radius:38% 62% 55% 45%/48% 42% 58% 52%;animation:morph 6s ease-in-out infinite}
+body.m3e .dicon .glyph{display:inline-grid;place-items:center;width:56px;height:56px;background:#24513a;border-radius:42% 58% 60% 40%/50% 45% 55% 50%;transition:border-radius .45s cubic-bezier(.34,1.56,.64,1),transform .45s cubic-bezier(.34,1.56,.64,1)}
+body.m3e .dicon:hover .glyph{border-radius:58% 42% 38% 62%/44% 58% 42% 56%;transform:scale(1.1) rotate(-4deg)}
+@keyframes morph{0%,100%{border-radius:38% 62% 55% 45%/48% 42% 58% 52%}50%{border-radius:60% 40% 42% 58%/45% 60% 40% 55%}}
+/* ===== Liquid Glass: blur, edge highlight, specular ===== */
+body.glass .win,body.glass #taskbar,body.glass #launcher,body.glass #quick,body.glass .widget{
+  background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.04) 45%,rgba(255,255,255,.09));
+  backdrop-filter:blur(24px) saturate(1.85) brightness(1.07);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(255,255,255,.12),inset 1px 0 0 rgba(255,255,255,.18),inset -1px 0 0 rgba(255,255,255,.18),0 24px 60px rgba(0,0,0,.45)}
+body.glass .task,body.glass .app,body.glass .qtile{border-radius:999px;background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.05));box-shadow:inset 0 1px 0 rgba(255,255,255,.3)}
+body.glass #start{border-radius:50%;box-shadow:inset 0 2px 3px rgba(255,255,255,.5),0 8px 22px rgba(30,215,96,.35)}
+@media (prefers-reduced-motion:reduce){body.m3e #start{animation:none}}
+
+/* ===== perbaikan Android/HP ===== */
+.glyph svg{width:30px;height:30px;display:block;margin:0 auto}
+.dicon .glyph{display:grid;place-items:center}
+.app .glyph svg{width:28px;height:28px}
+.task svg{width:18px;height:18px;flex:none}
+.file .glyph svg{width:26px;height:26px}
+.tbtn{min-width:36px;min-height:36px}
+.term input{font-size:16px}
+@media (max-width:700px){
+  #statusbar{height:44px;padding:0 10px;gap:6px}
+  #sbdate{display:none}
+  #desktop{inset:44px 0 72px 0}
+  .widget{display:none}
+  #icons{top:14px;left:10px;right:10px;grid-template-columns:repeat(4,1fr);gap:8px}
+  .dicon{width:auto;padding:8px 2px}
+  .win{left:6px!important;right:6px;top:6px!important;width:auto!important;height:calc(100% - 12px)!important;border-radius:22px}
+  .win.pip{left:auto!important;right:10px;top:auto!important;bottom:10px;width:52vw!important;height:32vh!important}
+  .resize{display:none}
+  #taskbar{left:8px;right:8px;bottom:8px;width:auto;transform:none;height:58px;border-radius:20px}
+  #tray{display:none}
+  .task{padding:9px 10px}
+  .task .tname{display:none}
+  #launcher{left:8px;right:8px;width:auto;bottom:74px}
+  .apps{grid-template-columns:repeat(3,1fr)}
+  #quick{right:8px;left:8px;width:auto;top:52px}
+  .kv{grid-template-columns:1fr;gap:2px}
+  .kv dt{margin-top:8px}
+}
+</style>
+</head>
+<body class="m3e">
+<header id="statusbar">
+  <strong>AsterOS</strong><span id="sbdate"></span><span class="sp"></span>
+  <button id="sbtheme" title="Ganti tema">M3 Expressive</button>
+  <button id="sbquick" title="Quick Settings">Wi-Fi  <span id="sbclock">--:--</span></button>
+</header>
+<section id="quick" aria-label="Quick Settings">
+  <h3>Quick Settings</h3>
+  <div class="qgrid">
+    <button class="qtile on" id="qzram"> zram<br><small>128M lz4 aktif</small></button>
+    <button class="qtile on" id="qbg"> Background<br><small>aplikasi tetap jalan</small></button>
+    <button class="qtile" id="qm3e"> M3 Expressive<br><small>shape morph</small></button>
+    <button class="qtile" id="qglass"> Liquid Glass<br><small>blur + specular</small></button>
+  </div>
+</section>
+<main id="desktop">
+  <div id="icons"></div>
+  <div class="widget" id="wclock"><div class="big" id="wtime">--:--</div><p id="wdate"></p></div>
+  <div class="widget" id="wstat"><b>Alpine</b> 3.24.4 · boot 400 ms<br><b>Android</b> Tinydroid API 30<br><b>RAM guest</b> 7 MB · zram 128M</div>
+</main>
+
+<section id="launcher" aria-label="Launcher">
+  <h2>Aplikasi</h2>
+  <p class="sub">Linux, Android, dan web dalam satu desktop. Tutup jendela tidak mematikan aplikasi.</p>
+  <div class="apps" id="launcherApps"></div>
+  <div class="modes" id="modes">
+    <button data-mode="phone">Mode HP</button>
+    <button data-mode="desktop" class="on">Desktop DeX</button>
+    <button data-mode="pip">PiP</button>
+  </div>
+</section>
+
+<footer id="taskbar">
+  <button id="start" title="Launcher">✦</button>
+  <div id="tasks"></div>
+  <div id="tray"><span id="zram">zram 128M</span><span id="clock">--:--</span></div>
+</footer>
+
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+let zTop=10, focused=null;
+const apps={
+  terminal:{name:"Terminal Alpine",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M12 15h5"/></svg>',w:620,h:400,body:termBody},
+  files:{name:"Berkas",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#facc15" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',w:560,h:380,body:filesBody},
+  android:{name:"Android · Tinydroid",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#a3e635" stroke-width="2" stroke-linecap="round"><rect x="5" y="8" width="14" height="10" rx="3"/><path d="M8 8l-2-3M16 8l2-3M9 13h.01M15 13h.01M9 21v-3M15 21v-3"/></svg>',w:400,h:620,body:androidBody},
+  rushtune:{name:"RushTune",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#1ed760" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v11"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="15" r="3"/></svg>',w:420,h:600,body:rushBody},
+  docs:{name:"Dokumen",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2" stroke-linejoin="round"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4M9 12h6M9 16h6"/></svg>',w:560,h:440,body:docsBody},
+  settings:{name:"Pengaturan",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg>',w:480,h:460,body:settingsBody},
+};
+const state={}; // id -> {el, alive, pip}
+function openApp(id){
+  $("#launcher").classList.remove("open");
+  if(state[id]){show(id);return}
+  const a=apps[id], el=document.createElement("section");
+  el.className="win"; el.dataset.app=id;
+  const n=Object.keys(state).length;
+  const W=Math.min(a.w,innerWidth-24),H=Math.min(a.h,innerHeight-140);el.style.cssText=`left:${Math.max(8,Math.min(90+n*36,innerWidth-W-8))}px;top:${Math.max(8,Math.min(50+n*30,innerHeight-H-90))}px;width:${W}px;height:${H}px;z-index:${++zTop}`;
+  el.innerHTML=`<div class="titlebar"><span class="dot"></span><span class="t">${a.glyph} ${a.name}</span>
+    <button class="tbtn" data-act="pip" title="Picture in Picture">⧉</button>
+    <button class="tbtn" data-act="min" title="Ke background">–</button>
+    <button class="tbtn" data-act="max" title="Penuh">▢</button>
+    <button class="tbtn" data-act="close" title="Tutup jendela, aplikasi tetap jalan">✕</button></div>
+    <div class="body"></div><div class="resize"></div>`;
+  $("#desktop").appendChild(el);
+  state[id]={el,alive:true,pip:false};
+  a.body(el.querySelector(".body"));
+  el.addEventListener("pointerdown",()=>focus(id));
+  el.querySelectorAll(".tbtn").forEach(b=>b.onclick=e=>{e.stopPropagation();act(id,b.dataset.act)});
+  drag(el,el.querySelector(".titlebar"));
+  resize(el,el.querySelector(".resize"));
+  focus(id); renderTasks();
+}
+function focus(id){focused=id;for(const k in state){state[k].el.classList.toggle("focused",k===id)}if(state[id])state[id].el.style.zIndex=++zTop;renderTasks()}
+function show(id){state[id].el.style.display="flex";focus(id)}
+function act(id,what){
+  const s=state[id],el=s.el;
+  if(what==="close"||what==="min"){el.style.display="none";renderTasks();toast(apps[id].name+" tetap jalan di background")}
+  if(what==="pip"){s.pip=!s.pip;el.classList.toggle("pip",s.pip);
+    if(s.pip){el.dataset.prev=el.style.cssText;el.style.cssText=`right:16px;bottom:16px;left:auto;top:auto;width:340px;height:240px;z-index:${++zTop}`}
+    else if(el.dataset.prev){el.style.cssText=el.dataset.prev}
+    focus(id)}
+  if(what==="max"){const full=el.dataset.full==="1";
+    if(full){el.style.cssText=el.dataset.prev||el.style.cssText;el.dataset.full=""}
+    else{el.dataset.prev=el.style.cssText;el.style.cssText=`left:8px;top:8px;width:calc(100% - 16px);height:calc(100% - 16px);z-index:${++zTop}`;el.dataset.full="1"}
+    focus(id)}
+}
+function drag(el,handle){
+  handle.addEventListener("pointerdown",e=>{
+    if(e.target.closest(".tbtn"))return;
+    const r=el.getBoundingClientRect(),dx=e.clientX-r.left,dy=e.clientY-r.top;
+    const move=ev=>{el.style.left=Math.max(0,Math.min(innerWidth-80,ev.clientX-dx))+"px";
+      el.style.top=Math.max(0,Math.min(innerHeight-120,ev.clientY-dy))+"px";el.style.right="auto";el.style.bottom="auto"};
+    const up=()=>{removeEventListener("pointermove",move);removeEventListener("pointerup",up)};
+    addEventListener("pointermove",move);addEventListener("pointerup",up);
+  });
+}
+function resize(el,handle){
+  handle.addEventListener("pointerdown",e=>{e.stopPropagation();
+    const r=el.getBoundingClientRect(),x=e.clientX,y=e.clientY;
+    const move=ev=>{el.style.width=Math.max(260,r.width+ev.clientX-x)+"px";el.style.height=Math.max(180,r.height+ev.clientY-y)+"px"};
+    const up=()=>{removeEventListener("pointermove",move);removeEventListener("pointerup",up)};
+    addEventListener("pointermove",move);addEventListener("pointerup",up);
+  });
+}
+function renderTasks(){
+  const t=$("#tasks");t.innerHTML="";
+  for(const id in state){
+    const b=document.createElement("button");
+    b.className="task"+(id===focused&&state[id].el.style.display!=="none"?" active":"")+(state[id].el.style.display==="none"?" bg":"");
+    b.innerHTML=`<span class="alive"></span>${apps[id].glyph}<span class="tname">${apps[id].name}${state[id].pip?" · PiP":""}</span>`;
+    b.onclick=()=>{const s=state[id];if(s.el.style.display==="none")show(id);else if(focused===id)s.el.style.display="none",renderTasks();else focus(id)};
+    t.appendChild(b);
+  }
+}
+let toastTimer;
+function toast(msg){
+  let el=$("#toast");
+  if(!el){el=document.createElement("div");el.id="toast";
+    el.style.cssText="position:fixed;left:50%;bottom:80px;transform:translateX(-50%);background:var(--glass2);border:1px solid var(--line);padding:10px 16px;border-radius:999px;font-size:13px;z-index:10001;backdrop-filter:blur(18px)";
+    document.body.appendChild(el)}
+  el.textContent=msg;el.style.display="block";
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.style.display="none",2400);
+}
+/* ---- aplikasi ---- */
+function termBody(body){
+  body.style.padding="0";
+  body.innerHTML=`<div class="term"><div id="tout">AsterOS · Alpine Linux 3.24.4 (unkernel, kernel 7.3.8+ aarch64)
+Boot 400 ms · RAM guest 7 MB · zram lz4 128 MB aktif
+Ketik "help" untuk perintah.</div>
+<div class="in"><span>user@asteros:~$</span><input id="tin" autocomplete="off" spellcheck="false"></div></div>`;
+  const out=body.querySelector("#tout"),inp=body.querySelector("#tin");
+  const cmds={
+    help:()=>"help uname free df apk zram neofetch clear echo <teks>",
+    uname:()=>"Linux unkernel 7.3.8+ aarch64 Linux",
+    free:()=>"Mem: 241M total, 7M used, 227M available\nSwap: 128M zram, 0M used",
+    df:()=>"overlay 1003M 0 1003M 0% /",
+    apk:()=>"18 paket terpasang · apk add <paket> untuk memasang dari mirror Alpine",
+    zram:()=>"/dev/zram0 partition 131068 0 -1 · algoritma lz4 · aktif",
+    neofetch:()=>"AsterOS WebOS\nAlpine 3.24.4 · Tinydroid API 30\nShell: DeX + PiP · zram aktif",
+  };
+  inp.addEventListener("keydown",e=>{
+    if(e.key!=="Enter")return;
+    const line=inp.value.trim();inp.value="";
+    out.textContent+=`\nuser@asteros:~$ ${line}`;
+    const [c,...rest]=line.split(/\s+/);
+    if(c==="clear"){out.textContent="";return}
+    const r=c==="echo"?rest.join(" "):(cmds[c]?cmds[c]():(line?`sh: ${c}: tidak ditemukan — coba "help"`:""));
+    if(r)out.textContent+="\n"+r;
+    inp.scrollIntoView();
+  });
+  setTimeout(()=>inp.focus(),60);
+}
+function filesBody(body){
+  body.innerHTML=`<p style="color:var(--muted);margin-bottom:12px">Folder bersama shell, Linux, dan Android.</p>
+  <div class="files">${[["📁","Dokumen"],["📁","Unduhan"],["♪","Musik"],["🖼️","Gambar"],["🤖","APK"],["🐧","Alpine"],["📄","catatan.txt"],["🎬","Video"]].map(f=>`<div class="file"><span class="glyph">${f[0]}</span>${f[1]}</div>`).join("")}</div>`;
+}
+function androidBody(body){
+  body.innerHTML=`<p><span class="pill">Tinydroid apa adanya · API 30</span></p>
+  <p style="color:var(--muted);margin:10px 0 14px">Drag file APK ke sini, ikonnya muncul di launcher dan jalan sebagai jendela. Mapping keyboard per aplikasi: WASD joystick, tombol ke sentuh, gamepad.</p>
+  <div class="drop" id="apkdrop"><br>Letakkan APK di sini<br><small>atau klik untuk memilih</small></div>
+  <input type="file" accept=".apk" hidden id="apkfile">
+  <div id="apkinfo" style="margin-top:12px"></div>`;
+  const drop=body.querySelector("#apkdrop"),file=body.querySelector("#apkfile"),info=body.querySelector("#apkinfo");
+  drop.onclick=()=>file.click();
+  const show=f=>{if(f)info.innerHTML=`<dl class="kv"><dt>APK</dt><dd>${f.name}</dd><dt>Ukuran</dt><dd>${(f.size/1048576).toFixed(1)} MB</dd><dt>Status</dt><dd>siap dipasang ke Tinydroid</dd></dl>`};
+  file.onchange=()=>show(file.files[0]);
+  drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};
+  drop.ondragleave=()=>drop.classList.remove("over");
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");show(e.dataTransfer.files[0])};
+}
+function rushBody(body){
+  body.innerHTML=`<div style="text-align:center;padding-top:18px">
+  <div style="font-size:64px">♪</div><h3 style="margin:8px 0 2px">RushTune</h3>
+  <p style="color:var(--muted)">Warga kelas satu WebOS — jalan native sebagai aplikasi web, tetap memutar walau jendela ditutup.</p>
+  <button class="task" style="margin:16px auto 0" onclick="this.textContent=this.textContent.includes('▶')?'⏸ Jeda':'▶ Putar'">▶ Putar</button></div>`;
+}
+function docsBody(body){
+  body.innerHTML=`<h3 style="margin-bottom:8px">Catatan AsterOS</h3>
+  <p>Dokumen ini bisa di-PiP: tekan tombol ⧉ di titlebar, dia melayang di atas aplikasi lain.</p>
+  <p style="color:var(--muted);margin-top:10px">Tutup jendelanya pun isinya tidak hilang — aplikasi tetap hidup di background dan dibuka lagi instan dari taskbar.</p>`;
+}
+function settingsBody(body){
+  body.innerHTML=`<dl class="kv">
+  <dt>Linux</dt><dd>Alpine 3.24.4 · unkernel · image 4,0 MB</dd>
+  <dt>Android</dt><dd>Tinydroid API 30 apa adanya</dd>
+  <dt>Boot</dt><dd>400 ms terukur</dd>
+  <dt>RAM guest</dt><dd>7 MB terpakai</dd></dl>
+  <div class="switch"><span>Virtual RAM (zram lz4)</span><input type="checkbox" checked id="swz"></div>
+  <div class="switch"><span>Aplikasi tetap jalan di background</span><input type="checkbox" checked></div>
+  <div class="switch"><span>Snapshot aplikasi idle</span><input type="checkbox" checked></div>
+  <div class="switch"><span>Mapping keyboard Android</span><input type="checkbox" checked></div>`;
+  body.querySelector("#swz").onchange=e=>{$("#zram").textContent=e.target.checked?"zram 128M":"zram mati";toast(e.target.checked?"zram aktif":"zram dimatikan")};
+}
+/* ---- launcher, ikon, mode, jam ---- */
+const iconBox=$("#icons"),launchBox=$("#launcherApps");
+for(const id in apps){
+  const a=apps[id];
+  const d=document.createElement("button");d.className="dicon";
+  d.innerHTML=`<span class="glyph">${a.glyph}</span><span>${a.name.split(" ")[0]}</span>`;
+  d.onclick=()=>openApp(id);iconBox.appendChild(d);
+  const b=document.createElement("button");b.className="app";
+  b.innerHTML=`<span class="glyph">${a.glyph}</span><span>${a.name}</span>`;
+  b.onclick=()=>openApp(id);launchBox.appendChild(b);
+}
+$("#start").onclick=()=>$("#launcher").classList.toggle("open");
+document.addEventListener("pointerdown",e=>{
+  if(!e.target.closest("#launcher,#start"))$("#launcher").classList.remove("open");
+});
+$("#modes").addEventListener("click",e=>{
+  const m=e.target.dataset.mode;if(!m)return;
+  document.querySelectorAll("#modes button").forEach(b=>b.classList.toggle("on",b===e.target));
+  document.body.classList.toggle("phone",m==="phone");
+  if(m==="pip"&&focused&&!state[focused].pip)act(focused,"pip");
+  toast(m==="phone"?"Mode HP":m==="pip"?"Mode PiP":"Mode Desktop DeX");
+});
+function tick(){const d=new Date(),hh=String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");
+  $("#clock").textContent=hh;$("#sbclock").textContent=hh;$("#wtime").textContent=hh;
+  const tgl=d.toLocaleDateString("id-ID",{weekday:"long",day:"numeric",month:"long"});
+  $("#wdate").textContent=tgl;$("#sbdate").textContent=tgl}
+tick();setInterval(tick,15000);
+/* tema saling eksklusif: M3 Expressive xor Liquid Glass */
+function setTheme(t){
+  document.body.classList.toggle("m3e",t==="m3e");
+  document.body.classList.toggle("glass",t==="glass");
+  $("#sbtheme").textContent=t==="m3e"?"M3 Expressive":"Liquid Glass";
+  $("#qm3e").classList.toggle("on",t==="m3e");
+  $("#qglass").classList.toggle("on",t==="glass");
+  toast(t==="m3e"?"Material 3 Expressive":"Liquid Glass");
+}
+$("#sbtheme").onclick=()=>setTheme(document.body.classList.contains("m3e")?"glass":"m3e");
+$("#qm3e").onclick=()=>setTheme("m3e");
+$("#qglass").onclick=()=>setTheme("glass");
+$("#sbquick").onclick=()=>$("#quick").classList.toggle("open");
+document.addEventListener("pointerdown",e=>{
+  if(!e.target.closest("#quick,#sbquick"))$("#quick").classList.remove("open");
+});
+$("#qzram").onclick=e=>{const b=e.currentTarget;b.classList.toggle("on");
+  $("#zram").textContent=b.classList.contains("on")?"zram 128M":"zram mati"};
+$("#qbg").onclick=e=>e.currentTarget.classList.toggle("on");
+setTheme("m3e");
+openApp("terminal");
+if(innerWidth>700){openApp("android");state.android.el.style.left="auto";state.android.el.style.right="28px";focus("terminal")}
+</script>
+</body>
+</html>

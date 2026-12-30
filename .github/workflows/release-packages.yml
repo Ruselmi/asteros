@@ -1,0 +1,29 @@
+name: Rilis paket AsterOS
+# Bangun installer stub + paket, unggah ke GitHub Releases saat tag v* di-push.
+# Siap pakai begitu repo Ruselmi/asteros dibuat Rayhan. Paket tinydroid/servo/
+# chromium hanya ikut bila foldernya ada di repo (lihat catatan lisensi di
+# installer/INSTALLER.md — tinydroid PolyForm Noncommercial).
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  rilis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build backend Rust
+        run: cd backend-rust && cargo build --release
+      - name: Build paket + manifest
+        run: sh installer/scripts/build-packages.sh "${GITHUB_REF_NAME}"
+      - name: Build installer stub (manifest terbaru tertanam)
+        run: cd installer && cargo build --release
+      - name: Unggah ke Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            installer/dist/*.tar.gz
+            installer/packages.manifest.json
+            installer/target/release/asteros-installer

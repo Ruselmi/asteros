@@ -1,0 +1,2158 @@
+// AsterOS backend — Node tanpa dependensi.
+// Layani shell + /api/status + /api/containers (COOP/COEP untuk unkernel browser),
+// /api/exec: terminal ASLI di container AsterOS lewat unkernel (VM persisten,
+// antrean serial, timeout + cap output; hanya bind 127.0.0.1, bukan shell host),
+// /api/files*: filesystem persisten bersama di ../data (path traversal ditolak).
+import { createServer, request as httpRequest } from "node:http";
+import { readFileSync } from "node:fs";
+import { readFile, readdir, stat, mkdir, writeFile, rm, realpath, rename, cp, access } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import os from "node:os";
+import { createHash } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { constants as fsConstants } from "node:fs";
+import { dirname, join, resolve, sep, extname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { hostLive, storageInfo, parseGuestMonitor } from "./monitor-live.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const shellFile = join(root, "shell", "index.html");
+const optDir = join(root, "buildroot", "overlay", "opt");
+const asterNetFile = join(root, "buildroot", "overlay", "etc", "aster-net");
+const dataDir = resolve(process.env.ASTER_DATA || join(root, "data"));
+const port = Number(process.env.PORT || 8787);
+const host = "127.0.0.1"; // sengaja dikunci: exec/file tidak boleh terekspos LAN
+const EXEC_TIMEOUT_MS = Number(process.env.ASTER_EXEC_TIMEOUT_MS || 20000);
+const EXEC_CMD_MAX = 2000;
+const EXEC_OUT_MAX = 32768;
+const FILE_MAX = 1024 * 1024; // 1 MB per berkas teks
+const BODY_MAX = FILE_MAX + 65536;
+const CONTAINERS = ["alpine", "openwrt", "tinycore", "app-contoh", "host"];
+const UPLOAD_MAX = 64 * 1024 * 1024;
+const PKG_RE = /^[a-z0-9][a-z0-9+_.-]{0,63}$/;
+const PKG_CORE = new Set(["busybox","busybox-binsh","musl","musl-utils","apk-tools","libapk",
+  "alpine-baselayout","alpine-baselayout-data","alpine-keys","alpine-release",
+  "ca-certificates-bundle","ssl_client","scanelf","zlib","libssl3","libcrypto3"]);
+const STATE_NAMES = new Set(["calc","clock","calendar","browser","paint","settings"]);
+const savedPkgsFile = join(dataDir, "packages.json");
+const queueFile = join(dataDir, "android-queue.json");
+/* ---------- Pengaturan OS persisten (Linux guest + Android/Tinydroid) ----------
+   Satu berkas data/os-settings.json dibaca backend Node DAN Rust.
+   Linux: ram/zram/swappiness/cpu/container/jaringan diterapkan asli ke
+   guest unkernel. Android: locale/sim/share/adb/serve adalah flag
+   Tinydroid yang memang dipakai backend (berlaku start berikutnya);
+   resolusi/DPI/RAM hanya SARAN tersimpan (flag tidak terdokumentasi). */
+const osSettingsFile = join(dataDir, "os-settings.json");
+const OS_DEFAULT = {
+  linux: { ramMiB: 256, ramMode: "manual", zramMiB: 0, zramAlgo: "lz4",
+    swappiness: 60, cpus: 1, containerAktif: "alpine",
+    jaringan: { eth0: true, dns: "10.0.2.3" } },
+  android: { resolusi: "1280x720", dpi: 240, ramSaranMiB: 1024,
+    locale: "id-ID", sim: "id", share: "", adbPort: 5555, servePort: 18080 },
+};
+function sanitizeOsSettings(raw) {
+  const d = structuredClone(OS_DEFAULT), r = raw && typeof raw === "object" ? raw : {};
+  const L = r.linux || {}, A = r.android || {};
+  if ([128,256,384,512,768,1024].includes(Number(L.ramMiB))) d.linux.ramMiB = Number(L.ramMiB);
+  if (["auto","manual"].includes(L.ramMode)) d.linux.ramMode = L.ramMode;
+  if (Number.isFinite(Number(L.zramMiB))) d.linux.zramMiB = Math.max(0, Math.min(1024, Math.round(Number(L.zramMiB))));
+  if (["lz4","zstd","lzo","lzo-rle"].includes(L.zramAlgo)) d.linux.zramAlgo = L.zramAlgo;
+  if (Number.isFinite(Number(L.swappiness))) d.linux.swappiness = Math.max(0, Math.min(200, Math.round(Number(L.swappiness))));
+  if (Number.isFinite(Number(L.cpus))) d.linux.cpus = Math.max(1, Math.min(4, Math.round(Number(L.cpus))));
+  if (CONTAINERS.includes(L.containerAktif)) d.linux.containerAktif = L.containerAktif;
+  if (L.jaringan && typeof L.jaringan === "object") {
+    d.linux.jaringan.eth0 = L.jaringan.eth0 !== false;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(String(L.jaringan.dns || ""))) d.linux.jaringan.dns = String(L.jaringan.dns);
+  }
+  if (/^\d{3,5}x\d{3,5}$/.test(String(A.resolusi || ""))) d.android.resolusi = String(A.resolusi);
+  if (Number.isFinite(Number(A.dpi))) d.android.dpi = Math.max(120, Math.min(640, Math.round(Number(A.dpi))));
+  if (Number.isFinite(Number(A.ramSaranMiB))) d.android.ramSaranMiB = Math.max(256, Math.min(8192, Math.round(Number(A.ramSaranMiB))));
+  if (/^[a-z]{2,3}-[A-Z]{2}$/.test(String(A.locale || ""))) d.android.locale = String(A.locale);
+  if (/^[a-z]{2}$/.test(String(A.sim || ""))) d.android.sim = String(A.sim);
+  if (typeof A.share === "string" && !A.share.includes("\0")) d.android.share = A.share.slice(0, 200);
+  for (const k of ["adbPort","servePort"])
+    if (Number.isFinite(Number(A[k]))) d.android[k] = Math.max(1024, Math.min(65535, Math.round(Number(A[k]))));
+  return d;
+}
+let osSettings = (() => {
+  try { return sanitizeOsSettings(JSON.parse(readFileSync(osSettingsFile, "utf8"))); }
+  catch { return structuredClone(OS_DEFAULT); }
+})();
+async function saveOsSettings() {
+  await ensureData();
+  await writeFile(osSettingsFile, JSON.stringify(osSettings, null, 2), "utf8");
+}
+const zramTargetMiB = () => osSettings.linux.zramMiB > 0
+  ? osSettings.linux.zramMiB : Math.round(guestRamMiB / 2);
+
+
+const ROLES = {
+  alpine: { peran: "OS Linux utama", paket: "apk" },
+  "app-contoh": { peran: "container aplikasi contoh", paket: "apk" },
+  openwrt: { peran: "jaringan minimal", paket: "opkg" },
+  tinycore: { peran: "sistem ringan minimal", paket: "tce" },
+};
+
+async function dirSize(dir) {
+  let total = 0, entries;
+  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const e of entries) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) total += await dirSize(p);
+    else if (e.isFile()) { try { total += (await stat(p)).size; } catch {} }
+  }
+  return total;
+}
+async function osRelease(dir) {
+  const info = {};
+  try {
+    const text = await readFile(join(dir, "etc", "os-release"), "utf8");
+    for (const line of text.split("\n")) {
+      const m = line.match(/^([A-Z_]+)="?([^"]*)"?$/);
+      if (m) info[m[1]] = m[2];
+    }
+  } catch {}
+  return info;
+}
+let cache = null, cacheAt = 0;
+async function containers() {
+  if (cache && Date.now() - cacheAt < 60000) return cache; // ukuran dihitung ulang, tidak basi selamanya
+  let names = [];
+  try {
+    names = (await readdir(optDir, { withFileTypes: true }))
+      .filter(e => e.isDirectory()).map(e => e.name).sort();
+  } catch {}
+  const list = [];
+  for (const name of names) {
+    const dir = join(optDir, name);
+    const [size, os] = await Promise.all([dirSize(dir), osRelease(dir)]);
+    list.push({
+      nama: name, path: "/opt/" + name, os: os.NAME || name,
+      versi: os.VERSION_ID || os.VERSION || "",
+      ukuranMB: Math.round(size / 104857.6) / 10,
+      peran: (ROLES[name] || {}).peran || "container",
+      manajerPaket: (ROLES[name] || {}).paket || "",
+      host: name === "app-contoh" ? null : name,
+      alamat: name === "app-contoh" ? null : "127.0.0.1",
+    });
+  }
+  cache = list; cacheAt = Date.now();
+  return list;
+}
+async function jaringanLokal() {
+  try {
+    const text = await readFile(asterNetFile, "utf8");
+    return text.split("\n").filter(Boolean).map(line => {
+      const [nama, alamat, peran] = line.trim().split(/\s+/);
+      return { nama, alamat, peran: peran || "" };
+    });
+  } catch {
+    return [
+      { nama: "alpine", alamat: "127.0.0.1", peran: "utama" },
+      { nama: "openwrt", alamat: "127.0.0.1", peran: "jaringan" },
+      { nama: "tinycore", alamat: "127.0.0.1", peran: "ringan" },
+      { nama: "android", alamat: "127.0.0.1", peran: "apk" },
+    ];
+  }
+}
+
+/* ---------- terminal asli: satu VM unkernel persisten ---------- */
+let vm = null, vmBootMs = null, vmQueue = Promise.resolve(), vmNeedsSetup = true;
+/* RAM adaptif: alokasi guest variabel (mulai 256 MiB), langkah tetap.
+   Mode awal "manual" agar VM tidak restart sendiri tanpa persetujuan user;
+   mode "auto" (POST /api/ram/adaptive {mode:"auto"}) mengaktifkan evaluasi
+   berkala. Zram guest ditargetkan 50% alokasi dan diterapkan saat boot
+   berikutnya di setupGuest (hasil aslinya dicatat di zramTerakhir). */
+const RAM_STEPS = [128, 256, 384, 512, 768, 1024];
+const RAM_INTERVAL_MS = Number(process.env.ASTER_RAM_INTERVAL_MS || 60000);
+const RAM_COOLDOWN_MS = Number(process.env.ASTER_RAM_COOLDOWN_MS || 300000);
+let guestRamMiB = osSettings.linux.ramMiB, ramMode = osSettings.linux.ramMode, ramLastChangeAt = 0, ramEvaluating = false;
+let zramPending = true, zramTerakhir = null, overlayTerakhir = null, setupTerakhir = null;
+const SETUP_TIMEOUT_MS = Number(process.env.ASTER_SETUP_TIMEOUT_MS || 600000);
+let ramLastDecision = { waktu: new Date().toISOString(), sumber: "awal", aksi: "tetap",
+  dariMiB: guestRamMiB, keMiB: guestRamMiB,
+  alasan: `alokasi awal ${guestRamMiB} MiB dari data/os-settings.json, mode ${ramMode}` };
+async function getVm() {
+  if (vm) return vm;
+  const t = Date.now();
+  const mod = await import(pathToFileURL(join(root, "unkernel-test", "package", "dist", "node.mjs")).href);
+  // Jaringan guest: eth0 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3.
+  // Host hanya bisa keluar lewat proxy, jadi HTTP ke mirror Alpine dijawab
+  // fetch host (fetchRoutes); apk tetap memverifikasi tanda tangan paket.
+  let net;
+  try {
+    // registry.npmjs.org: guest memakai registry http:// (npm config) dan
+    // host meneruskannya ke https, supaya `npm install` jalan walau guest
+    // tidak bisa TLS langsung keluar. Paket npm tetap diverifikasi npm
+    // lewat integrity hash di metadata registry.
+    net = mod.fetchRoutes(mod.directBackend(),
+      { "dl-cdn.alpinelinux.org": "https://dl-cdn.alpinelinux.org",
+        "registry.npmjs.org": "https://registry.npmjs.org" });
+  } catch { net = undefined; }
+  await ensureData();
+  const apkCacheDir = join(dataDir, ".apk-cache");
+  await mkdir(apkCacheDir, { recursive: true });
+  // Filesystem bersama ASLI: data/ host di-mount 9p ke dalam tiap container
+  // (/mnt/aster di dalam chroot) + cache .apk Alpine persisten di host,
+  // jadi pasang-ulang paket setelah VM restart tidak unduh ulang.
+  const mounts = {};
+  for (const c of ["alpine", "openwrt", "tinycore", "app-contoh"])
+    mounts[`/opt/${c}/mnt/aster`] = mod.nodeFs(dataDir);
+  mounts["/opt/alpine/var/cache/apk"] = mod.nodeFs(apkCacheDir);
+  vm = await mod.createKernel({
+    distro: join(root, "linux", "aster-buildroot.ext4"),
+    memoryMiB: guestRamMiB, cpus: osSettings.linux.cpus, mounts, ...(net ? { net } : {}),
+  });
+  vmBootMs = Date.now() - t;
+  vmNeedsSetup = true;
+  return vm;
+}
+async function readJsonFile(file, fallback) {
+  try { return JSON.parse(await readFile(file, "utf8")); } catch { return fallback; }
+}
+async function savedPackages() {
+  const d = await readJsonFile(savedPkgsFile, { packages: [] });
+  return Array.isArray(d.packages) ? d.packages.filter(x => PKG_RE.test(x)) : [];
+}
+async function applyZram(guest) {
+  // Sesuaikan zram guest ke 50% alokasi RAM. Resize zram wajib swapoff +
+  // reset dulu; bila gagal di tengah, coba nyalakan lagi swap apa adanya
+  // dan catat kegagalannya apa adanya (tidak diklaim berhasil).
+  const targetMiB = zramTargetMiB();
+  const bytes = targetMiB * 1048576;
+  const script = [
+    "Z=/dev/zram0; S=/sys/block/zram0",
+    "echo sebelum:; cat /proc/swaps; cat $S/disksize 2>/dev/null",
+    "swapoff $Z 2>/dev/null",
+    "echo 1 > $S/reset 2>/dev/null",
+    `echo ${osSettings.linux.zramAlgo} > $S/comp_algorithm 2>/dev/null`,
+    `if echo ${bytes} > $S/disksize 2>/dev/null && mkswap $Z >/dev/null 2>&1 && swapon $Z 2>/dev/null; then echo ZRAM-OK; else echo ZRAM-GAGAL; mkswap $Z >/dev/null 2>&1; swapon $Z 2>/dev/null; fi`,
+    "echo sesudah:; cat /proc/swaps; cat $S/disksize 2>/dev/null; cat $S/comp_algorithm 2>/dev/null",
+  ].join("; ");
+  try {
+    const r = await guest.exec("/bin/sh", ["-c", script], { user: "root" });
+    const out = String(r.stdout || "") + (r.stderr ? "\n" + r.stderr : "");
+    const algoAktual = (out.match(/\[([^\]]+)\]/g) || []).pop()?.slice(1, -1) || null;
+    zramTerakhir = { waktu: new Date().toISOString(), targetMiB,
+      algoritmaTarget: osSettings.linux.zramAlgo, algoritmaAktual: algoAktual,
+      ok: /ZRAM-OK/.test(out), output: out.slice(0, 1500) };
+  } catch (e) {
+    zramTerakhir = { waktu: new Date().toISOString(), targetMiB, ok: false,
+      output: "exec zram gagal: " + String(e && e.message || e) };
+  }
+  zramPending = false;
+  return zramTerakhir;
+}
+async function setupGuest(guest) {
+  if (zramPending) await applyZram(guest);
+  // Overlay upper guest adalah tmpfs ber-cap 50% RAM (120 MiB pada 256 MiB):
+  // paket bawaan (flatpak+nodejs+npm+python3+git+curl = 183,7 MiB terpasang,
+  // terukur) tidak muat dan apk gagal "No space left on device". Cap tmpfs
+  // bukan alokasi: naikkan cap ke maks(512, 2x RAM) MiB, backing tetap
+  // RAM+zram guest (mengisi melebihi backing tetap OOM di guest, bukan host).
+  const capMiB = Math.max(512, guestRamMiB * 2);
+  try {
+    const r = await guest.exec("/bin/sh", ["-c",
+      `mount -o remount,size=${capMiB}M /run/kw-lower/kw/tmp 2>/dev/null && echo OVERLAY-OK || echo OVERLAY-GAGAL; df -h / | tail -1`],
+      { user: "root" });
+    const out = String(r.stdout || "") + (r.stderr ? "\n" + r.stderr : "");
+    overlayTerakhir = { waktu: new Date().toISOString(), capMiB,
+      ok: /OVERLAY-OK/.test(out), output: out.slice(0, 500) };
+  } catch (e) {
+    overlayTerakhir = { waktu: new Date().toISOString(), capMiB, ok: false,
+      output: "exec remount overlay gagal: " + String(e && e.message || e) };
+  }
+  // Sekali per boot VM: nyalakan eth0 di container alpine (netns sama untuk
+  // semua container), resolv.conf, repo http (dijawab fetchRoutes), indeks
+  // apk, lalu pasang ulang paket yang pernah dipasang user (persisten di
+  // data/packages.json; disk guest sendiri overlay memori).
+  const pkgs = await savedPackages();
+  const netCfg = osSettings.linux.jaringan;
+  const cmd = [
+    netCfg.eth0 ? "ip link set eth0 up 2>/dev/null" : "ip link set eth0 down 2>/dev/null",
+    "ip addr add 10.0.2.15/24 dev eth0 2>/dev/null",
+    "ip route add default via 10.0.2.2 2>/dev/null",
+    `echo 'nameserver ${netCfg.dns}' > /etc/resolv.conf`,
+    `echo ${osSettings.linux.swappiness} > /proc/sys/vm/swappiness 2>/dev/null; echo swappiness=$(cat /proc/sys/vm/swappiness)`,
+    "sed -i 's|https://dl-cdn|http://dl-cdn|g' /etc/apk/repositories",
+    "ln -sfn /var/cache/apk /etc/apk/cache",
+    "echo SETUP-APK-UPDATE; apk update 2>&1 | tail -2",
+    pkgs.length ? `echo SETUP-APK-ADD ${pkgs.join(" ")}; apk add ${pkgs.join(" ")} 2>&1 | tail -5` : "true",
+    "echo aster-setup-ok",
+  ].join("; ");
+  // Setup tidak boleh menggantung antrean selamanya: timeout membuang VM
+  // agar perintah berikutnya boot bersih dan mencoba lagi, dan hasilnya
+  // dicatat (setupTerakhir) + dilog, bukan ditelan diam-diam.
+  const t0 = Date.now();
+  console.log(`[setup] boot guest ${guestRamMiB} MiB, pasang ulang: ${pkgs.join(" ") || "-"}`);
+  let timer;
+  try {
+    const r = await Promise.race([
+      guest.exec("aster-run", ["alpine", cmd], { user: "root" }),
+      new Promise((_, rej) => { timer = setTimeout(
+        () => rej(new Error("setup guest melebihi " + SETUP_TIMEOUT_MS / 1000 + " detik")),
+        SETUP_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
+    const out = String(r.stdout || "") + (r.stderr ? "\n" + r.stderr : "");
+    setupTerakhir = { waktu: new Date().toISOString(), durasiMs: Date.now() - t0,
+      alokasiMiB: guestRamMiB, paket: pkgs, ok: /aster-setup-ok/.test(out),
+      output: out.slice(-2000) };
+    console.log(`[setup] selesai ${setupTerakhir.durasiMs} ms ok=${setupTerakhir.ok}`);
+  } catch (e) {
+    clearTimeout(timer);
+    setupTerakhir = { waktu: new Date().toISOString(), durasiMs: Date.now() - t0,
+      alokasiMiB: guestRamMiB, paket: pkgs, ok: false,
+      output: String(e && e.message || e) };
+    console.log(`[setup] GAGAL ${setupTerakhir.durasiMs} ms: ${setupTerakhir.output}`);
+    vm = null; vmNeedsSetup = true; zramPending = true;
+    throw e;
+  }
+}
+const cap = s => {
+  s = String(s ?? "");
+  return s.length > EXEC_OUT_MAX ? s.slice(0, EXEC_OUT_MAX) + "\n…(output dipotong)" : s;
+};
+function execGuest(container, command, timeoutMs = EXEC_TIMEOUT_MS) {
+  const run = async () => {
+    const t = Date.now();
+    const guest = await getVm();
+    if (vmNeedsSetup) { vmNeedsSetup = false; await setupGuest(guest); }
+    const bootMs = vmBootMs; vmBootMs = null; // laporkan sekali saat boot
+    const args = container === "host"
+      ? ["/bin/sh", ["-c", command]]
+      : ["aster-run", [container, command]];
+    let timer;
+    const timeout = new Promise((_, rej) => {
+      timer = setTimeout(() => rej(new Error("timeout")), timeoutMs);
+    });
+    try {
+      const r = await Promise.race([
+        guest.exec(args[0], args[1], { user: "root" }), timeout,
+      ]);
+      clearTimeout(timer);
+      return {
+        ok: true, container, command,
+        stdout: cap(r.stdout), stderr: cap(r.stderr),
+        exitCode: r.exitCode ?? r.code ?? null,
+        durationMs: Date.now() - t, ...(bootMs != null ? { bootMs } : {}),
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      if (err && err.message === "timeout") {
+        // Perintah guest tidak bisa dibatalkan dari API exec; buang VM agar
+        // perintah berikutnya boot bersih (proses lama ikut mati bersama VM).
+        vm = null;
+        return { ok: false, container, command, stdout: "", stderr: "",
+          error: `perintah melebihi ${timeoutMs / 1000} detik, VM di-restart`,
+          durationMs: Date.now() - t };
+      }
+      throw err;
+    }
+  };
+  const p = vmQueue.then(run, run);
+  vmQueue = p.catch(() => {});
+  return p;
+}
+
+/* ---------- RAM adaptif: ukur host+guest asli, terapkan lewat antrean ----------
+   Restart VM selalu lewat vmQueue yang sama dengan execGuest, jadi tidak
+   pernah memotong perintah guest yang sedang berjalan. Penerapan alokasi
+   baru bersifat malas: VM dimatikan, boot berikutnya (perintah/terminal
+   pertama) memakai memoryMiB baru + zram 50% + pasang ulang paket. */
+const MiB = b => Math.round(b / 1048576);
+function hostRam() {
+  const total = os.totalmem(), bebas = os.freemem();
+  return { totalMiB: MiB(total), bebasMiB: MiB(bebas), terpakaiMiB: MiB(total - bebas),
+    persenBebas: Math.round(1000 * bebas / total) / 10 };
+}
+function parseGuestRam(stdout) {
+  const [memPart, rest = ""] = String(stdout || "").split("===SWAPS===");
+  const [swapPart, rest2 = ""] = rest.split("===ZRAM===");
+  const [zramPart, dfPart = ""] = rest2.split("===DF===");
+  const dfM = dfPart.match(/overlay\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%/);
+  const overlay = dfM ? { ukuranMiB: Math.round(Number(dfM[1]) / 1024),
+    terpakaiMiB: Math.round(Number(dfM[2]) / 1024),
+    tersediaMiB: Math.round(Number(dfM[3]) / 1024),
+    persenTerpakai: Number(dfM[4]) } : null;
+  const mem = {};
+  for (const line of memPart.split("\n")) {
+    const m = line.match(/^(\w+):\s+(\d+)\s*kB/);
+    if (m) mem[m[1]] = Number(m[2]) / 1024; // MiB
+  }
+  const swaps = swapPart.split("\n").slice(1).filter(Boolean).map(line => {
+    const [perangkat, jenis, ukuran, terpakai] = line.trim().split(/\s+/);
+    return { perangkat, jenis, ukuranMiB: Math.round(Number(ukuran) / 1024),
+      terpakaiMiB: Math.round(Number(terpakai) / 1024) };
+  }).filter(s => s.perangkat && s.perangkat !== "Filename" && Number.isFinite(s.ukuranMiB));
+  const zramSwap = swaps.find(s => /zram/.test(s.perangkat)) || null;
+  const [diskLine = "", algoLine = ""] = zramPart.trim().split("\n");
+  const totalMiB = Math.round(mem.MemTotal || 0);
+  const tersediaMiB = Math.round(mem.MemAvailable ?? mem.MemFree ?? 0);
+  const terpakaiMiB = Math.max(0, totalMiB - tersediaMiB);
+  return { boot: true, totalMiB, bebasMiB: Math.round(mem.MemFree || 0),
+    tersediaMiB, terpakaiMiB,
+    persenTerpakai: totalMiB ? Math.round(1000 * terpakaiMiB / totalMiB) / 10 : null,
+    buffersMiB: Math.round(mem.Buffers || 0), cachedMiB: Math.round(mem.Cached || 0),
+    overlay, swap: swaps,
+    zram: { perangkat: zramSwap ? zramSwap.perangkat : "/dev/zram0",
+      aktif: !!zramSwap,
+      ukuranMiB: zramSwap ? zramSwap.ukuranMiB
+        : (Number(diskLine) ? MiB(Number(diskLine)) : null),
+      terpakaiMiB: zramSwap ? zramSwap.terpakaiMiB : 0,
+      algoritma: (algoLine.match(/\[([^\]]+)\]/) || [])[1] || algoLine.trim() || null } };
+}
+async function guestRam() {
+  if (!vm) return { boot: false, totalMiB: null, bebasMiB: null, tersediaMiB: null,
+    terpakaiMiB: null, persenTerpakai: null, overlay: null, swap: [],
+    zram: { perangkat: "/dev/zram0", aktif: false, ukuranMiB: null, terpakaiMiB: 0, algoritma: null },
+    catatan: "VM belum boot; status tidak mem-boot VM hanya untuk mengukur" };
+  const r = await execGuest("host",
+    "cat /proc/meminfo; echo ===SWAPS===; cat /proc/swaps; echo ===ZRAM===; " +
+    "cat /sys/block/zram0/disksize 2>/dev/null; cat /sys/block/zram0/comp_algorithm 2>/dev/null; " +
+    "echo ===DF===; df -k / 2>/dev/null | tail -1",
+    15000);
+  if (!r.ok) return { boot: true, error: r.error || "exec guest gagal",
+    totalMiB: null, terpakaiMiB: null, persenTerpakai: null, swap: [], zram: null };
+  return parseGuestRam(r.stdout);
+}
+const ramStepUp = cur => RAM_STEPS.find(s => s > cur) ?? cur;
+const ramStepDown = cur => [...RAM_STEPS].reverse().find(s => s < cur) ?? cur;
+function rekomendasiRam(host, guest) {
+  const cur = guestRamMiB;
+  if (guest.boot && guest.persenTerpakai != null && guest.persenTerpakai > 85) {
+    const naik = ramStepUp(cur), tambah = naik - cur;
+    if (naik === cur)
+      return { rekomendasiMiB: cur, alasan: `guest terpakai ${guest.persenTerpakai}% tapi sudah di langkah maksimum ${cur} MiB` };
+    if (host.bebasMiB > 2 * tambah)
+      return { rekomendasiMiB: naik, alasan: `guest terpakai ${guest.persenTerpakai}% (>85%) dan host bebas ${host.bebasMiB} MiB > 2x tambahan ${tambah} MiB` };
+    return { rekomendasiMiB: cur, alasan: `guest terpakai ${guest.persenTerpakai}% (>85%) tapi host bebas ${host.bebasMiB} MiB tidak > 2x tambahan ${tambah} MiB; tidak dinaikkan` };
+  }
+  if (host.persenBebas < 15 && cur > RAM_STEPS[0]) {
+    const turun = ramStepDown(cur);
+    // Jangan turunkan bila pemakaian guest saat ini diproyeksikan >75% di
+    // langkah bawah: terukur boot+pasang ulang paket bawaan di 256 MiB
+    // thrash >600 detik, sedangkan di 384 MiB selesai 52 detik.
+    if (guest.boot && guest.terpakaiMiB != null && guest.terpakaiMiB > 0.75 * turun)
+      return { rekomendasiMiB: cur,
+        alasan: `host bebas ${host.persenBebas}% (<15%) tapi guest terpakai ${guest.terpakaiMiB} MiB = ${Math.round(100 * guest.terpakaiMiB / turun)}% dari langkah bawah ${turun} MiB; diturunkan akan thrash, alokasi dipertahankan` };
+    return { rekomendasiMiB: turun,
+      alasan: `host bebas ${host.persenBebas}% (<15%)` +
+        (guest.boot ? `, guest terpakai ${guest.persenTerpakai}%` : ", guest belum boot (berdasar host saja)") };
+  }
+  return { rekomendasiMiB: cur,
+    alasan: guest.boot
+      ? `guest terpakai ${guest.persenTerpakai}%, host bebas ${host.persenBebas}%: alokasi ${cur} MiB cukup`
+      : `guest belum boot, host bebas ${host.persenBebas}%: pertahankan ${cur} MiB` };
+}
+async function ramStatus() {
+  const host = hostRam(), guest = await guestRam();
+  const rek = rekomendasiRam(host, guest);
+  return { waktu: new Date().toISOString(), mode: ramMode, alokasiMiB: guestRamMiB,
+    langkahMiB: RAM_STEPS, vmHidup: !!vm, host, guest,
+    zram: { targetMiB: zramTargetMiB(), algoritmaTarget: osSettings.linux.zramAlgo, menungguBoot: zramPending,
+      penerapanTerakhir: zramTerakhir },
+    overlay: { capTargetMiB: Math.max(512, guestRamMiB * 2),
+      penerapanTerakhir: overlayTerakhir,
+      catatan: "cap tmpfs overlay upper; backing RAM+zram guest" },
+    setupTerakhir,
+    rekomendasiMiB: rek.rekomendasiMiB, alasanRekomendasi: rek.alasan,
+    keputusanTerakhir: ramLastDecision,
+    intervalEvaluasiDetik: RAM_INTERVAL_MS / 1000, cooldownDetik: RAM_COOLDOWN_MS / 1000,
+    catatan: "Host dari os.totalmem/freemem; guest dari /proc/meminfo + /proc/swaps. " +
+      "Mode manual = tidak restart sendiri; mode auto dievaluasi berkala. " +
+      "Perubahan alokasi me-restart VM (antrean serial, tidak memotong exec) dan boot malas pada perintah berikutnya." };
+}
+function enqueueVmRestart(alokasiBaruMiB, paksaRestart) {
+  const run = async () => {
+    const dariMiB = guestRamMiB, vmHidupSebelumnya = !!vm;
+    if (alokasiBaruMiB != null && alokasiBaruMiB === guestRamMiB && !paksaRestart)
+      return { berubah: false, dariMiB, keMiB: guestRamMiB, vmHidupSebelumnya };
+    if (alokasiBaruMiB != null) guestRamMiB = alokasiBaruMiB;
+    vm = null; vmBootMs = null; vmNeedsSetup = true; zramPending = true;
+    // Sesi PTY lama menunjuk VM lama; tutup agar shell membuka sesi baru.
+    try {
+      for (const sess of ptySessions.values()) {
+        sess.ended = true;
+        try { await Promise.race([sess.pty.close(),
+          new Promise(r => setTimeout(r, 2000))]); } catch {}
+      }
+      ptySessions.clear();
+    } catch {}
+    return { berubah: true, dariMiB, keMiB: guestRamMiB, vmHidupSebelumnya };
+  };
+  const p = vmQueue.then(run, run);
+  vmQueue = p.catch(() => {});
+  return p;
+}
+async function applyRamTarget(targetMiB, sumber, alasan) {
+  const r = await enqueueVmRestart(targetMiB, false);
+  const aksi = !r.berubah ? "tetap" : (r.keMiB > r.dariMiB ? "naik" : "turun");
+  ramLastDecision = { waktu: new Date().toISOString(), sumber, aksi,
+    dariMiB: r.dariMiB, keMiB: r.keMiB,
+    alasan: alasan || (r.berubah ? "target manual" : "target sama dengan alokasi saat ini") };
+  if (!r.berubah)
+    return { ok: true, berubah: false, mode: ramMode, alokasiMiB: guestRamMiB,
+      pemberitahuan: `RAM guest tetap ${guestRamMiB} MiB (target sama), VM tidak di-restart.` };
+  ramLastChangeAt = Date.now();
+  osSettings.linux.ramMiB = guestRamMiB; osSettings.linux.ramMode = ramMode;
+  saveOsSettings().catch(() => {});
+  const pemberitahuan = `RAM guest diubah ${r.dariMiB} -> ${r.keMiB} MiB; VM di-restart ` +
+    `(boot pada perintah berikutnya, paket tersimpan dipasang ulang, zram target ${zramTargetMiB()} MiB).`;
+  await addNotif(`RAM guest ${r.keMiB} MiB`, pemberitahuan, "system").catch(() => {});
+  return { ok: true, berubah: true, mode: ramMode,
+    alokasiSebelumnyaMiB: r.dariMiB, alokasiMiB: r.keMiB,
+    vmHidupSebelumnya: r.vmHidupSebelumnya, zramTargetMiB: zramTargetMiB(),
+    pemberitahuan, keputusanTerakhir: ramLastDecision };
+}
+async function evaluateRamAuto() {
+  if (ramEvaluating) return ramLastDecision;
+  ramEvaluating = true;
+  try {
+    const host = hostRam(), guest = await guestRam();
+    const cur = guestRamMiB, rek = rekomendasiRam(host, guest);
+    const catat = (aksi, keMiB, alasan) => (ramLastDecision = {
+      waktu: new Date().toISOString(), sumber: "auto", aksi, dariMiB: cur, keMiB, alasan,
+      hostBebasMiB: host.bebasMiB, hostPersenBebas: host.persenBebas,
+      guestPersenTerpakai: guest.persenTerpakai });
+    if (rek.rekomendasiMiB === cur) return catat("tetap", cur, rek.alasan);
+    // Konflik: guest sesak tapi host juga sesak -> jangan turunkan (OOM guest),
+    // jangan naikkan (host tidak sanggup). Rekomendasi turun hanya dari host.
+    if (rek.rekomendasiMiB < cur && guest.boot && guest.persenTerpakai > 85)
+      return catat("konflik", cur,
+        `host bebas ${host.persenBebas}% (<15%) tapi guest terpakai ${guest.persenTerpakai}% (>85%); alokasi dipertahankan agar guest tidak OOM`);
+    const sisaCooldown = RAM_COOLDOWN_MS - (Date.now() - ramLastChangeAt);
+    if (ramLastChangeAt && sisaCooldown > 0)
+      return catat("cooldown", cur,
+        `${rek.alasan}; perubahan ditunda cooldown ${Math.ceil(sisaCooldown / 1000)} detik lagi`);
+    const hasil = await applyRamTarget(rek.rekomendasiMiB, "auto", rek.alasan);
+    return hasil.keputusanTerakhir || ramLastDecision;
+  } finally { ramEvaluating = false; }
+}
+
+/* ---------- filesystem persisten bersama ---------- */
+async function ensureData() {
+  await mkdir(dataDir, { recursive: true });
+  for (const d of ["Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video"])
+    await mkdir(join(dataDir, d), { recursive: true });
+}
+function safePath(rel) {
+  rel = String(rel ?? "").replace(/\\/g, "/");
+  if (rel.includes("\0")) throw Object.assign(new Error("path tidak valid"), { code: 400 });
+  const clean = rel.split("/").filter(p => p && p !== ".");
+  if (clean.some(p => p === ".."))
+    throw Object.assign(new Error("path traversal ditolak"), { code: 400 });
+  const abs = resolve(dataDir, ...clean);
+  if (abs !== dataDir && !abs.startsWith(dataDir + sep))
+    throw Object.assign(new Error("di luar folder data"), { code: 400 });
+  return { abs, rel: clean.join("/") };
+}
+async function safeExisting(rel) {
+  const { abs, rel: clean } = safePath(rel);
+  const real = await realpath(abs); // lempar ENOENT bila tidak ada
+  const realData = await realpath(dataDir);
+  if (real !== realData && !real.startsWith(realData + sep))
+    throw Object.assign(new Error("symlink keluar folder data ditolak"), { code: 400 });
+  return { abs: real, rel: clean };
+}
+async function listFiles(rel) {
+  const { abs, rel: clean } = await safeExisting(rel || "");
+  const entries = await readdir(abs, { withFileTypes: true });
+  const items = [];
+  for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const st = await stat(join(abs, e.name)).catch(() => null);
+    items.push({
+      nama: e.name, path: clean ? clean + "/" + e.name : e.name,
+      folder: e.isDirectory(), ukuran: st ? st.size : 0,
+      diubah: st ? st.mtime.toISOString() : null,
+    });
+  }
+  return { path: clean, items };
+}
+
+/* ---------- notifikasi sistem persisten ---------- */
+const notifFile = join(dataDir, "notifications.json");
+async function readNotifs() {
+  try { const d = JSON.parse(await readFile(notifFile, "utf8"));
+    return Array.isArray(d.notifikasi) ? d.notifikasi : []; } catch { return []; }
+}
+async function writeNotifs(list) {
+  await ensureData();
+  await writeFile(notifFile, JSON.stringify({ notifikasi: list.slice(0, 100) }, null, 2), "utf8");
+}
+async function addNotif(judul, isi, app) {
+  const list = await readNotifs();
+  const now = Date.now();
+  // dedupe kejadian sama dalam 60 detik (mis. backend mati terdeteksi berulang)
+  if (list.some(n => n.judul === judul && now - Date.parse(n.waktu) < 60000)) return list;
+  list.unshift({ id: now.toString(36) + Math.random().toString(36).slice(2, 7),
+    judul: String(judul).slice(0, 120), isi: String(isi || "").slice(0, 300),
+    app: String(app || ""), waktu: new Date(now).toISOString(), dibaca: false });
+  await writeNotifs(list);
+  return list;
+}
+async function fileInfo(rel) {
+  const { abs, rel: clean } = await safeExisting(rel || "");
+  const st = await stat(abs);
+  const folder = st.isDirectory();
+  let ukuran = st.size, berkas = 0;
+  if (folder) {
+    ukuran = await dirSize(abs);
+    const walk = async d => {
+      for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
+        if (e.isDirectory()) await walk(join(d, e.name));
+        else if (e.isFile()) berkas++;
+      }
+    };
+    await walk(abs);
+  }
+  return { nama: clean.split("/").pop() || "data", path: clean, folder,
+    ekstensi: folder ? "" : extname(clean).toLowerCase(), ukuran, berkas,
+    diubah: st.mtime.toISOString(), dibuat: st.birthtime.toISOString() };
+}
+function validName(name) {
+  name = String(name || "").trim();
+  if (!name || name === "." || name === ".." || /[\\/\0]/.test(name))
+    throw Object.assign(new Error("nama tidak valid"), { code: 400 });
+  return name;
+}
+async function uniqueDest(dirAbs, nama) {
+  const ext = extname(nama), base = ext ? nama.slice(0, -ext.length) : nama;
+  let cand = nama, i = 1;
+  for (;;) {
+    try { await stat(join(dirAbs, cand)); } catch { return cand; }
+    cand = `${base} (${i++})${ext}`;
+  }
+}
+
+/* ---------- paket Alpine asli ---------- */
+async function installedPackages() {
+  const r = await execGuest("alpine", "cat /lib/apk/db/installed");
+  const pkgs = [];
+  for (const block of String(r.stdout || "").split(/\n\n+/)) {
+    const get = k => (block.match(new RegExp("^" + k + ":(.*)$", "m")) || [])[1] || "";
+    if (get("P")) pkgs.push({ nama: get("P"), versi: get("V"), deskripsi: get("T"),
+      ukuran: Number(get("I")) || 0, inti: PKG_CORE.has(get("P")) });
+  }
+  return pkgs.sort((a, b) => a.nama.localeCompare(b.nama));
+}
+function validPkg(name) {
+  name = String(name || "").trim().toLowerCase();
+  if (!PKG_RE.test(name) || name.includes(".."))
+    throw Object.assign(new Error("nama paket tidak valid"), { code: 400 });
+  return name;
+}
+/* ---------- APK: parse zip + antrean install persisten ---------- */
+function parseApk(buf) {
+  const info = { zipValid: false, entri: 0, manifest: false, dex: [], abi: [],
+    arsc: false, tandaTangan: [] };
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--)
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return info;
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  info.zipValid = true; info.entri = count;
+  for (let n = 0; n < count && off + 46 <= buf.length; n++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50) break;
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const name = buf.toString("utf8", off + 46, off + 46 + nameLen);
+    if (name === "AndroidManifest.xml") info.manifest = true;
+    if (/^classes\d*\.dex$/.test(name)) info.dex.push(name);
+    const abi = name.match(/^lib\/([^/]+)\//);
+    if (abi && !info.abi.includes(abi[1])) info.abi.push(abi[1]);
+    if (name === "resources.arsc") info.arsc = true;
+    if (/^META-INF\/.+\.(RSA|DSA|EC|SF)$/i.test(name)) info.tandaTangan.push(name);
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return info;
+}
+async function readQueue() {
+  const d = await readJsonFile(queueFile, { antrean: [] });
+  return Array.isArray(d.antrean) ? d.antrean : [];
+}
+async function writeQueue(antrean) {
+  await ensureData();
+  await writeFile(queueFile, JSON.stringify({ antrean }, null, 2), "utf8");
+}
+async function queueAdd(entry) {
+  const q = await readQueue();
+  const i = q.findIndex(x => x.nama === entry.nama);
+  if (i >= 0) q[i] = { ...q[i], ...entry }; else q.push(entry);
+  await writeQueue(q);
+  return q;
+}
+
+/* ---------- Tinydroid: jembatan asli ke subsistem Android ----------
+   Tinydroid (API 30, PolyForm Noncommercial) dijalankan sebagai proses
+   anak backend: --serve PORT --net --app APK. Satu device per komputer
+   adalah cek anti-abuse bawaan Tinydroid; backend TIDAK mengakalinya —
+   bila Tinydroid menolak start (mis. di container VM ini /dev/full bukan
+   milik host), alasan aslinya diteruskan apa adanya ke UI. */
+const tinydroidPort = () => Number(process.env.ASTER_TINYDROID_PORT || osSettings.android.servePort);
+let tdProc = null, tdLog = [], tdLast = null; // {ok, alasan, waktu, apk}
+async function findTinydroid() {
+  const cands = [];
+  if (process.env.ASTER_TINYDROID) cands.push(process.env.ASTER_TINYDROID);
+  const ws = join(root, "..");
+  cands.push(join(ws, "tinydroid", "tinydroid-linux-x86_64", "tinydroid"));
+  cands.push(join(root, "tinydroid", "tinydroid"));
+  cands.push(join(root, "tinydroid", "tinydroid.exe"));
+  for (const c of cands) {
+    try { await access(c, fsConstants.X_OK); return c; } catch {}
+    try { await access(c); return c; } catch {}
+  }
+  return null;
+}
+async function tinydroidVersion(bin) {
+  // Versi dari nama tarball/berkas di folder yang sama, bila ada.
+  try {
+    const names = await readdir(join(bin, "..", ".."));
+    const m = names.join(" ").match(/tinydroid-v([\d.]+)/);
+    if (m) return m[1];
+  } catch {}
+  return "";
+}
+async function tinydroidStatus() {
+  const bin = await findTinydroid();
+  const berjalan = !!(tdProc && tdProc.exitCode === null);
+  return {
+    terintegrasi: true, terdeteksi: !!bin, api: 30,
+    versi: bin ? await tinydroidVersion(bin) : "",
+    biner: bin || null, berjalan, pid: berjalan ? tdProc.pid : null,
+    port: tinydroidPort(),
+    urlLayar: berjalan ? `http://127.0.0.1:${tinydroidPort()}/` : null,
+    percobaanTerakhir: tdLast,
+    pengaturan: { ...osSettings.android },
+    diterapkanSaatStart: ["--serve (servePort)", "--adb (adbPort)", "--sim", "--locale", "--share", "--net"],
+    hanyaSaran: { resolusi: osSettings.android.resolusi, dpi: osSettings.android.dpi,
+      ramSaranMiB: osSettings.android.ramSaranMiB,
+      catatan: "flag resolusi/DPI/RAM Tinydroid tidak terdokumentasi yang kami ketahui — tersimpan sebagai saran, TIDAK diklaim diterapkan" },
+    log: tdLog.slice(-12),
+    catatan: !bin
+      ? "Biner Tinydroid tidak ditemukan. Taruh di workspace/tinydroid/ atau set ASTER_TINYDROID ke path binernya."
+      : berjalan
+        ? "Tinydroid berjalan; layar Android di urlLayar, adb di 127.0.0.1:5555."
+        : tdLast && !tdLast.ok
+          ? "Tinydroid terdeteksi tapi start terakhir ditolak/gagal — lihat alasan asli di percobaanTerakhir."
+          : "Tinydroid terdeteksi, belum dijalankan. Tombol Pasang & jalankan memanggilnya sungguhan.",
+  };
+}
+async function startTinydroid(apkPath) {
+  if (tdProc && tdProc.exitCode === null)
+    return { ok: true, sudahBerjalan: true, ...(await tinydroidStatus()) };
+  const bin = await findTinydroid();
+  if (!bin) {
+    tdLast = { ok: false, waktu: new Date().toISOString(), apk: apkPath || null,
+      alasan: "biner Tinydroid tidak ditemukan (set ASTER_TINYDROID)" };
+    return { ok: false, error: tdLast.alasan, ...(await tinydroidStatus()) };
+  }
+  const A = osSettings.android;
+  const shareDir = A.share ? resolve(dataDir, A.share.replace(/^\/+/, "")) : dataDir;
+  const args = ["--serve", String(tinydroidPort()), "--net", "--adb", String(A.adbPort),
+    "--sim", A.sim, "--locale", A.locale, "--share", shareDir];
+  if (apkPath) args.push("--app", apkPath);
+  tdLog = [`$ tinydroid ${args.join(" ")}`];
+  tdProc = spawn(bin, args, { cwd: dirname(bin), stdio: ["ignore", "pipe", "pipe"] });
+  const cap = d => { for (const l of String(d).split(/\r?\n/)) if (l.trim()) tdLog.push(l.trim().slice(0, 300)); tdLog = tdLog.slice(-60); };
+  tdProc.stdout.on("data", cap); tdProc.stderr.on("data", cap);
+  const proc = tdProc;
+  // Tunggu layar HTTP menjawab, atau proses mati (alasan asli dari log).
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (proc.exitCode !== null) break;
+    try {
+      const r = await fetch(`http://127.0.0.1:${tinydroidPort()}/`,
+        { signal: AbortSignal.timeout(800) });
+      if (r.ok || r.status < 500) {
+        tdLast = { ok: true, waktu: new Date().toISOString(), apk: apkPath || null,
+          alasan: "layar Tinydroid menjawab di port " + tinydroidPort() };
+        return { ok: true, ...(await tinydroidStatus()) };
+      }
+    } catch {}
+    await new Promise(r => setTimeout(r, 400));
+  }
+  const alasan = tdLog.slice(1).join(" | ") ||
+    (proc.exitCode !== null ? `proses keluar kode ${proc.exitCode} tanpa pesan`
+      : "layar tidak menjawab dalam 10 detik");
+  tdLast = { ok: false, waktu: new Date().toISOString(), apk: apkPath || null, alasan };
+  if (proc.exitCode === null) proc.kill();
+  if (tdProc === proc) tdProc = null;
+  return { ok: false, error: alasan, ...(await tinydroidStatus()) };
+}
+
+
+/* ---------- terminal PTY interaktif (sesi shell persisten) ----------
+   vm.spawn() unkernel = PTY asli di guest: satu proses /bin/sh hidup
+   terus, jadi cd/variabel/riwayat bertahan antar perintah. Backend
+   menampung output; shell mengambil lewat send/poll. */
+const ptySessions = new Map();
+let ptySeq = 0;
+function ptyStart(container) {
+  // Boot+setup lewat antrean yang sama dengan exec/restart RAM agar tidak
+  // balapan dengan restart VM; spawn PTY-nya sendiri di dalam antrean.
+  const run = async () => {
+  const guest = await getVm();
+  if (vmNeedsSetup) { vmNeedsSetup = false; await setupGuest(guest); }
+  const args = container === "host" ? ["/bin/sh", []] : ["aster-run", [container, "/bin/sh"]];
+  const pty = await guest.spawn(args[0], args[1], { user: "root", cols: 100, rows: 30 });
+  const id = "pty" + (++ptySeq);
+  const sess = { id, container, pty, buf: "", ended: false };
+  const dec = new TextDecoder();
+  (async () => {
+    try {
+      const reader = pty.output.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sess.buf = (sess.buf + dec.decode(value)).slice(-65536);
+      }
+    } catch {}
+    sess.ended = true;
+  })();
+  ptySessions.set(id, sess);
+  await new Promise(r => setTimeout(r, 600));
+  return sess;
+  };
+  const p = vmQueue.then(run, run);
+  vmQueue = p.catch(() => {});
+  return p;
+}
+const stripAnsi = t => String(t).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "").replace(/\r/g, "");
+
+/* ---------- Browser Servo asli (host) ----------
+   servoshell resmi x86_64 dijalankan backend headless, render halaman
+   jadi PNG yang ditampilkan shell. Bukan di dalam unkernel (binary
+   glibc + GStreamer; Alpine musl aarch64 tidak bisa). Proses Servo
+   tidak keluar sendiri setelah render, jadi backend menunggu berkas
+   PNG stabil lalu mematikannya. */
+const servoBin = process.env.ASTER_SERVO || join(root, "servo", "servoshell");
+async function servoStatus() {
+  let ada = false;
+  try { await access(servoBin, fsConstants.X_OK); ada = true; } catch {}
+  return { terdeteksi: ada, biner: ada ? servoBin : null,
+    catatan: ada
+      ? "Servo asli (servoshell headless di host) render halaman jadi gambar; klik/ketik belum diteruskan, mode proxy tetap untuk interaksi."
+      : "Biner Servo tidak ditemukan di asteros/servo/servoshell (set ASTER_SERVO). Mode proxy tetap jalan." };
+}
+function urlAman(target) {
+  let u;
+  try { u = new URL(target); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const hn = u.hostname.toLowerCase();
+  if (hn === "localhost" || hn.endsWith(".local") || /^127\./.test(hn) ||
+      /^10\./.test(hn) || /^192\.168\./.test(hn) || /^172\.(1[6-9]|2\d|3[01])\./.test(hn) ||
+      hn === "::1" || hn === "0.0.0.0") return null;
+  return u;
+}
+async function servoRender(target, w, h) {
+  const u = urlAman(target);
+  if (!u) throw Object.assign(new Error("URL tidak valid / alamat lokal ditolak"), { code: 400 });
+  const st = await servoStatus();
+  if (!st.terdeteksi) throw Object.assign(new Error(st.catatan), { code: 503 });
+  const out = join(dataDir, ".servo-" + Date.now() + ".png");
+  const proc = spawn(servoBin, ["--headless", `--window-size=${w}x${h}`, "-o", out, u.href],
+    { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, XDG_RUNTIME_DIR: "/tmp" } });
+  let err = "";
+  proc.stderr.on("data", d => { err = (err + d).slice(-2000); });
+  const deadline = Date.now() + 45000;
+  const mulai = Date.now();
+  let lastSize = -1, stable = 0;
+  try {
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 700));
+      let size = -1;
+      try { size = (await stat(out)).size; } catch {}
+      // Halaman berat (YouTube) menggambar header dulu lalu berhenti
+      // berubah sebentar; jangan putus sebelum 6 detik agar konten
+      // JS sempat muncul.
+      if (size > 1000 && size === lastSize && Date.now() - mulai > 6000) { if (++stable >= 2) break; }
+      else stable = 0;
+      lastSize = size;
+      if (proc.exitCode !== null && size <= 1000) break;
+    }
+    const buf = await readFile(out).catch(() => null);
+    if (!buf || buf.length <= 1000)
+      throw Object.assign(new Error("Servo gagal render: " + (err.trim().slice(-300) || "tidak ada gambar")), { code: 502 });
+    return buf;
+  } finally {
+    try { proc.kill("SIGKILL"); } catch {}
+    rm(out, { force: true }).catch(() => {});
+  }
+}
+
+
+/* ---------- Browser Chromium headless asli (host, via CDP) ----------
+   Alternatif Servo: chrome-headless-shell (Blink+V8) dijalankan backend,
+   halaman dirender lewat DevTools Protocol jadi PNG. JS modern penuh
+   (YouTube ter-render), tapi klik/ketik belum diteruskan dan tidak ada
+   audio — sama seperti Servo. Biner dicari dari ASTER_CHROMIUM atau
+   asteros/chromium/chrome-headless-shell-linux64/chrome-headless-shell.
+   Bila lingkungan punya proxy egress ber-auth (env https_proxy),
+   backend membuat proxy lokal 127.0.0.1 yang menambahkan kredensial
+   upstream; kredensial tidak pernah dikirim ke shell/log. */
+import net from "node:net";
+const chromiumBin = process.env.ASTER_CHROMIUM ||
+  join(root, "chromium", "chrome-headless-shell-linux64", "chrome-headless-shell");
+async function chromiumStatus() {
+  let ada = false;
+  try { await access(chromiumBin, fsConstants.X_OK); ada = true; } catch {}
+  return { terdeteksi: ada, biner: ada ? "asteros/chromium/chrome-headless-shell" : null,
+    catatan: ada
+      ? "Chromium headless asli (Blink+V8) render halaman jadi gambar via CDP; JS modern penuh, klik/ketik + audio belum diteruskan."
+      : "Biner Chromium tidak ditemukan (set ASTER_CHROMIUM / unduh chrome-headless-shell ke asteros/chromium/). Mode Host/Proxy/Servo tetap jalan." };
+}
+function localForwardProxy() {
+  const raw = process.env.https_proxy || process.env.HTTPS_PROXY || "";
+  if (!raw) return Promise.resolve(null);
+  let up; try { up = new URL(raw); } catch { return Promise.resolve(null); }
+  if (!up.username) return Promise.resolve(null);
+  const auth = "Basic " + Buffer.from(
+    decodeURIComponent(up.username) + ":" + decodeURIComponent(up.password)).toString("base64");
+  const srv = createServer((req, res) => {
+    let u; try { u = new URL(req.url); } catch { res.writeHead(400); return res.end(); }
+    const pr = httpRequest({ host: up.hostname, port: up.port, path: req.url, method: req.method,
+        headers: { ...req.headers, "proxy-authorization": auth, host: u.host } },
+        resp => { res.writeHead(resp.statusCode, resp.headers); resp.pipe(res); });
+      pr.on("error", () => { try { res.writeHead(502); res.end(); } catch {} });
+    req.pipe(pr);
+  });
+  srv.on("connect", (req, cli) => {
+    const s = net.connect(Number(up.port) || 3128, up.hostname, () => {
+      s.write(`CONNECT ${req.url} HTTP/1.1\r\nHost: ${req.url}\r\nProxy-Authorization: ${auth}\r\nProxy-Connection: keep-alive\r\n\r\n`);
+    });
+    let buf = Buffer.alloc(0);
+    s.on("data", function h(d) {
+      buf = Buffer.concat([buf, d]);
+      const i = buf.indexOf("\r\n\r\n"); if (i < 0) return;
+      s.off("data", h);
+      if (/ 200 /.test(buf.slice(0, i).toString())) {
+        cli.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        const rest = buf.slice(i + 4); if (rest.length) cli.write(rest);
+        s.pipe(cli); cli.pipe(s);
+      } else { cli.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"); s.destroy(); }
+    });
+    s.on("error", () => cli.destroy()); cli.on("error", () => s.destroy());
+  });
+  return new Promise(res => srv.listen(0, "127.0.0.1", () =>
+    res({ port: srv.address().port, close: () => srv.close() })));
+}
+async function chromiumRender(target, w, h) {
+  const u = urlAman(target);
+  if (!u) throw Object.assign(new Error("URL tidak valid / alamat lokal ditolak"), { code: 400 });
+  const st = await chromiumStatus();
+  if (!st.terdeteksi) throw Object.assign(new Error(st.catatan), { code: 503 });
+  const fwd = await localForwardProxy();
+  const args = ["--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+    "--disable-dev-shm-usage", "--remote-debugging-port=0",
+    `--window-size=${w},${h}`];
+  if (fwd) args.push("--ignore-certificate-errors", `--proxy-server=http://127.0.0.1:${fwd.port}`);
+  args.push("about:blank");
+  const proc = spawn(chromiumBin, args, { stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    let err = "";
+    const wsUrl = await new Promise((res, rej) => {
+      const to = setTimeout(() => rej(new Error("Chromium tidak siap (timeout)")), 20000);
+      proc.stderr.on("data", d => { err = (err + d).slice(-2000);
+        const m = err.match(/DevTools listening on (ws:\/\/\S+)/);
+        if (m) { clearTimeout(to); res(m[1]); } });
+      proc.on("exit", () => { clearTimeout(to); rej(new Error("Chromium keluar sebelum siap")); });
+    });
+    const cdpPort = new URL(wsUrl).port;
+    const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    const ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+    let id = 0; const pend = new Map();
+    ws.onmessage = e => { const m = JSON.parse(e.data);
+      if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
+    const send = (method, params = {}) => new Promise(r => {
+      const i = ++id; pend.set(i, r);
+      ws.send(JSON.stringify({ id: i, method, params })); });
+    await send("Page.enable");
+    await send("Emulation.setDeviceMetricsOverride",
+      { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+    const nav = await send("Page.navigate", { url: u.href });
+    if (nav.result && nav.result.errorText)
+      throw Object.assign(new Error("Chromium gagal memuat: " + nav.result.errorText), { code: 502 });
+    await new Promise(r => setTimeout(r, 7000));
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    ws.close();
+    if (!shot.result || !shot.result.data)
+      throw Object.assign(new Error("Chromium gagal screenshot"), { code: 502 });
+    return Buffer.from(shot.result.data, "base64");
+  } finally {
+    try { proc.kill("SIGKILL"); } catch {}
+    if (fwd) fwd.close();
+  }
+}
+
+const MIME = { ".txt":"text/plain; charset=utf-8", ".md":"text/markdown; charset=utf-8",
+  ".json":"application/json", ".png":"image/png", ".jpg":"image/jpeg", ".jpeg":"image/jpeg",
+  ".gif":"image/gif", ".webp":"image/webp", ".svg":"image/svg+xml", ".mp3":"audio/mpeg",
+  ".wav":"audio/wav", ".ogg":"audio/ogg", ".webm":"audio/webm", ".mp4":"video/mp4",
+  ".apk":"application/vnd.android.package-archive", ".pdf":"application/pdf",
+  ".docx":"application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+const extOf = n => { const m = String(n).toLowerCase().match(/\.[a-z0-9]+$/); return m ? m[0] : ""; };
+async function walkFiles(rel, out, depth = 0) {
+  if (depth > 4 || out.length > 500) return out;
+  let items;
+  try { items = (await listFiles(rel)).items; } catch { return out; }
+  for (const i of items) {
+    out.push(i);
+    if (i.folder) await walkFiles(i.path, out, depth + 1);
+  }
+  return out;
+}
+async function status() {
+  return {
+    nama: "AsterOS", versi: "0.1", build: "asteros-0.1-webos",
+    backend: "terhubung",
+    kernel: { nama: "unkernel", versi: "0.3.0", linux: "7.3.8+", arsitektur: "aarch64", format: "WASM" },
+    host: { nama: "Buildroot", peran: "host/container runtime kosongan", init: "kw-init", loopback: "aktif sejak boot" },
+    linuxUtama: { nama: "Alpine Linux", versi: "3.24.4", manajerPaket: "apk", container: "alpine" },
+    android: { nama: "Tinydroid", api: 30, ...(await tinydroidStatus()) },
+    zram: { aktif: vm ? null : false, targetMB: zramTargetMiB(),
+      ukuranMB: zramTargetMiB(), algoritma: osSettings.linux.zramAlgo, perangkat: "/dev/zram0",
+      catatan: "target 50% alokasi RAM guest; aktif/ukuran asli hanya dari /api/ram/adaptive setelah VM boot" },
+    ram: { alokasiMiB: guestRamMiB, mode: ramMode, langkahMiB: RAM_STEPS, endpoint: "/api/ram/adaptive" },
+    bootMs: vmBootMs, ramGuestMB: null,
+    catatanMetrik: "bootMs hanya terisi sesaat setelah boot VM di proses ini; RAM guest asli di /api/monitor?guest=1, bukan angka historis",
+    terminal: { asli: true, pty: true, vmHidup: !!vm, container: CONTAINERS, timeoutDetik: EXEC_TIMEOUT_MS / 1000, catatan: "Sesi PTY persisten per container: cd/variabel bertahan." },
+    filesystem: { persisten: true, folder: "data/", maksBerkasKB: FILE_MAX / 1024, mountGuest: "/mnt/aster (di tiap container Linux), /sdcard/Computer (Tinydroid)", cacheApk: "data/.apk-cache persisten" },
+    containers: await containers(),
+    jaringanLokal: await jaringanLokal(),
+    jaringanCatatan: "Container Linux saling sapa lewat loopback aster-net (alpine/openwrt/tinycore -> 127.0.0.1). APK di Tinydroid menjangkau host sebagai 10.0.2.2, jadi jalur APK<->Alpine adalah http://10.0.2.2:8787/api/* (backend meneruskan ke /api/exec dan /api/files); socket langsung ke container unkernel tidak tersedia.",
+  };
+}
+
+
+/* ---------- Game Mode: library + performa + optimasi jujur ----------
+   Tidak ada overclock/governor dari browser/backend: yang nyata adalah
+   prioritas proses backend (os.setPriority, bisa ditolak OS), profil
+   performa tersimpan, dan daftar game asli dari antrean APK + paket
+   Linux tersimpan + game web. Tinydroid v0.11.5 tidak mendokumentasikan
+   flag resolusi/DPI yang kami ketahui, jadi profil Android hanya saran
+   tersimpan, BUKAN flag yang diklaim diterapkan. */
+const gameProfileFile = join(dataDir, "game-profile.json");
+const WEB_GAMES = [
+  { nama: "2048", url: "https://gabrielecirulli.github.io/2048/", sumber: "web (GitHub Pages)" },
+  { nama: "Hextris", url: "https://hextris.io/", sumber: "web" },
+  { nama: "Tetris resmi", url: "https://tetris.com/play-tetris", sumber: "web (mungkin menolak iframe)" },
+];
+async function gameLibrary() {
+  const antrean = await readQueue();
+  const android = [];
+  const seen = new Set();
+  for (const a of antrean) {
+    seen.add(a.nama);
+    let ukuran = a.ukuran || 0, ada = false;
+    try { ukuran = (await stat(join(dataDir, "APK", a.nama))).size; ada = true; } catch {}
+    android.push({ jenis: "android", nama: a.packageId || a.nama.replace(/\.apk$/i, ""),
+      berkas: a.nama, versi: a.versi || "", ukuran, berkasAda: ada,
+      status: a.status || "antre", sumber: a.sumber || "antrean APK" });
+  }
+  try {
+    for (const e of await readdir(join(dataDir, "APK"), { withFileTypes: true })) {
+      if (!e.isFile() || !/\.apk$/i.test(e.name) || seen.has(e.name)) continue;
+      let ukuran = 0; try { ukuran = (await stat(join(dataDir, "APK", e.name))).size; } catch {}
+      android.push({ jenis: "android", nama: e.name.replace(/\.apk$/i, ""), berkas: e.name,
+        versi: "", ukuran, berkasAda: true, status: "berkas di data/APK, belum antre",
+        sumber: "data/APK" });
+    }
+  } catch {}
+  const linux = (await savedPackages()).map(nama => ({ jenis: "linux", nama,
+    berkas: nama, status: "paket Alpine tersimpan, dipasang ulang tiap boot",
+    sumber: "apk (Alpine)", perintah: "nice -n -5 " + nama }));
+  let flatpak = [];
+  try { flatpak = (await readFlatpakQueue()).map(x => ({ jenis: "linux",
+    nama: x.nama || x.id, berkas: x.id, status: "antrean Flatpak — runtime belum bisa jalan di unkernel",
+    sumber: "Flathub (antrean)", bisaJalan: false })); } catch {}
+  const web = WEB_GAMES.map(g => ({ jenis: "web", ...g, status: "game web, jalan di engine host" }));
+  return { android, linux: [...linux, ...flatpak], web,
+    tinydroid: await tinydroidStatus(),
+    catatan: "APK jalan lewat Tinydroid API 30; di VM container Tinydroid menolak start (cek /dev/full) dan itu tidak diakali. Paket Linux CLI jalan di terminal Alpine; GUI Linux belum punya display server di guest." };
+}
+function backendInfo() {
+  const mem = process.memoryUsage();
+  let prioritas = null; try { prioritas = os.getPriority(0); } catch {}
+  return { pid: process.pid, rssMB: Math.round(mem.rss / 1048576),
+    heapMB: Math.round(mem.heapUsed / 1048576), prioritas,
+    uptimeDetik: Math.round(process.uptime()) };
+}
+async function monitorLive() {
+  const live = await hostLive({ dataDir, dirSize, backend: backendInfo() });
+  return { ...live, sumberBackend: "node",
+    vm: { hidup: !!vm, alokasiMiB: guestRamMiB,
+      catatan: vm ? "VM unkernel hidup di proses backend ini" : "VM belum boot; monitor live tidak mem-boot VM" },
+    guest: { boot: !!vm, catatan: "angka guest terstruktur di /api/monitor?guest=1" },
+    android: { antrean: (await readQueue()).map(a => ({ nama: a.nama,
+      packageId: a.packageId || null, versi: a.versi || "", status: a.status || "",
+      sumber: a.sumber || "", terakhirDicoba: a.terakhirDicoba || null })) },
+    tinydroid: await tinydroidStatus() };
+}
+async function gamePerf() {
+  const live = await monitorLive();
+  const mem = process.memoryUsage();
+  let prioritas = null; try { prioritas = os.getPriority(0); } catch {}
+  return { waktu: new Date().toISOString(),
+    host: { platform: os.platform(), arch: os.arch(), cpu: os.cpus().length,
+      loadavg: os.loadavg().map(x => Math.round(x * 100) / 100),
+      ramTotalMB: Math.round(os.totalmem() / 1048576),
+      ramBebasMB: Math.round(os.freemem() / 1048576),
+      cpuPersen: live.host.cpuPersen,
+      ramPersenTerpakai: live.host.ram.persenTerpakai,
+      jaringan: { totalRxPerDetik: live.host.jaringan.totalRxPerDetik,
+        totalTxPerDetik: live.host.jaringan.totalTxPerDetik },
+      uptimeDetik: Math.round(os.uptime()) },
+    backend: backendInfo(),
+    vmLinuxHidup: !!vm, tinydroidBerjalan: !!(tdProc && tdProc.exitCode === null),
+    catatan: "CPU/RAM host backend, bukan guest unkernel. Governor/overclock tidak bisa diubah dari sini." };
+}
+async function gameOptimize(on, target, nama) {
+  const aksi = [];
+  if (on) {
+    try { os.setPriority(0, -5); aksi.push("prioritas proses backend dinaikkan (nice -5)"); }
+    catch (e) { aksi.push("prioritas backend TIDAK bisa dinaikkan: " + (e.code || e.message) + " (butuh hak OS)"); }
+    const profil = { aktif: true, target: target || null, nama: nama || null,
+      waktu: new Date().toISOString(),
+      linux: { nice: -5, perintah: nama && target === "linux" ? "nice -n -5 " + nama : null,
+        catatan: "nice diterapkan di perintah terminal guest; GUI Linux belum ada display server" },
+      tinydroid: { resolusiSaran: "1280x720", dpiSaran: 240,
+        catatan: "SARAN tersimpan saja: flag resolusi/DPI Tinydroid v0.11.5 tidak terdokumentasi yang kami ketahui, tidak diklaim diterapkan" },
+      jujur: "Tidak ada overclock, governor CPU, atau tweak kernel dari browser/backend." };
+    await ensureData();
+    await writeFile(gameProfileFile, JSON.stringify(profil, null, 2), "utf8");
+    aksi.push("profil performa tersimpan ke data/game-profile.json");
+  } else {
+    try { os.setPriority(0, 0); aksi.push("prioritas proses backend dikembalikan (nice 0)"); }
+    catch (e) { aksi.push("prioritas backend tidak bisa dikembalikan: " + (e.code || e.message)); }
+    try {
+      const profil = await readJsonFile(gameProfileFile, {});
+      await writeFile(gameProfileFile, JSON.stringify({ ...profil, aktif: false }, null, 2), "utf8");
+    } catch {}
+    aksi.push("profil performa dinonaktifkan");
+  }
+  let prioritasBackend = null; try { prioritasBackend = os.getPriority(0); } catch {}
+  return { ok: true, aktif: !!on, target: target || null, nama: nama || null, aksi, prioritasBackend };
+}
+
+
+/* ---------- Pengaturan OS: status asli + terapkan ---------- */
+async function osSettingsStatus() {
+  const ram = await ramStatus();
+  let aktual = null;
+  if (vm) {
+    const r = await execGuest("host",
+      "echo swappiness=$(cat /proc/sys/vm/swappiness 2>/dev/null); " +
+      "echo nproc=$(nproc 2>/dev/null); " +
+      "echo zramDisksize=$(cat /sys/block/zram0/disksize 2>/dev/null); " +
+      "echo zramAlgo=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null); " +
+      "echo eth0=$(ip -o addr show eth0 2>/dev/null | head -1); " +
+      "echo route=$(ip route show default 2>/dev/null | head -1); " +
+      "echo resolv=$(cat /etc/resolv.conf 2>/dev/null | head -1); " +
+      "echo kernel=$(uname -r) $(uname -m)",
+      20000).catch(e => ({ ok: false, stdout: "", error: String(e.message || e) }));
+    aktual = { output: cap(r.stdout || ""), error: r.error || null };
+    for (const line of String(r.stdout || "").split("\n")) {
+      const m = line.match(/^(\w+)=(.*)$/); if (m) aktual[m[1]] = m[2].trim();
+    }
+    if (aktual.swappiness != null) aktual.swappiness = Number(aktual.swappiness);
+    if (aktual.nproc != null) aktual.nproc = Number(aktual.nproc);
+    if (aktual.zramDisksize) aktual.zramMiB = Math.round(Number(aktual.zramDisksize) / 1048576);
+  }
+  const antrean = await readQueue();
+  return {
+    waktu: new Date().toISOString(), berkas: "data/os-settings.json",
+    linux: {
+      pengaturan: { ...osSettings.linux, jaringan: { ...osSettings.linux.jaringan } },
+      vmHidup: !!vm, alokasiMiB: guestRamMiB, ramMode,
+      langkahRamMiB: RAM_STEPS, zramTargetMiB: zramTargetMiB(),
+      host: ram.host, guest: ram.guest, zram: ram.zram, overlay: ram.overlay,
+      rekomendasiMiB: ram.rekomendasiMiB, alasanRekomendasi: ram.alasanRekomendasi,
+      aktual, containers: await containers(), jaringanLokal: await jaringanLokal(),
+      paketTersimpan: await savedPackages(),
+      catatan: vm ? "nilai aktual dibaca dari guest (/proc, /sys, ip)"
+        : "VM belum boot: pengaturan tersimpan diterapkan saat boot; status ini tidak mem-boot VM",
+    },
+    android: {
+      pengaturan: { ...osSettings.android },
+      tinydroid: await tinydroidStatus(),
+      antrean: antrean.map(a => ({ nama: a.nama, packageId: a.packageId || null,
+        versi: a.versi || "", ukuran: a.ukuran || null, sumber: a.sumber || "",
+        status: a.status || "", terakhirDicoba: a.terakhirDicoba || null })),
+      jaringan: { hostDariApk: "10.0.2.2", backendDariApk: "http://10.0.2.2:8787",
+        adb: `127.0.0.1:${osSettings.android.adbPort}`, folderBersama: "/sdcard/Computer" },
+      catatan: "locale/sim/share/adbPort/servePort diterapkan sebagai flag saat Tinydroid start berikutnya; resolusi/DPI/RAM hanya saran tersimpan",
+    },
+  };
+}
+async function applyLinuxSettings(body) {
+  const before = structuredClone(osSettings.linux);
+  osSettings = sanitizeOsSettings({ linux: { ...before, ...body,
+    jaringan: { ...before.jaringan, ...(body.jaringan || {}) } },
+    android: osSettings.android });
+  const L = osSettings.linux, aksi = [];
+  await saveOsSettings(); aksi.push("tersimpan ke data/os-settings.json");
+  const ramBerubah = L.ramMiB !== guestRamMiB || L.ramMode !== ramMode;
+  const cpuBerubah = L.cpus !== before.cpus;
+  ramMode = L.ramMode;
+  if (ramBerubah) {
+    const r = await applyRamTarget(L.ramMiB, "manual", "Pengaturan OS Linux");
+    aksi.push(r.pemberitahuan || "RAM diterapkan");
+  } else if (cpuBerubah && vm) {
+    await enqueueVmRestart(null, true);
+    aksi.push(`CPU guest diubah ke ${L.cpus}: VM restart, boot pada perintah berikutnya`);
+  } else if (cpuBerubah) aksi.push(`CPU guest ${L.cpus} berlaku saat boot berikutnya`);
+  if (vm && !ramBerubah && !cpuBerubah) {
+    // Terapkan langsung ke guest hidup: swappiness, jaringan, zram.
+    const net = L.jaringan;
+    const r = await execGuest("host",
+      `echo ${L.swappiness} > /proc/sys/vm/swappiness; ` +
+      (net.eth0 ? "ip link set eth0 up 2>/dev/null; ip addr add 10.0.2.15/24 dev eth0 2>/dev/null; ip route add default via 10.0.2.2 2>/dev/null; "
+                : "ip link set eth0 down 2>/dev/null; ") +
+      `echo 'nameserver ${net.dns}' > /etc/resolv.conf; ` +
+      `aster-run alpine "echo 'nameserver ${net.dns}' > /etc/resolv.conf" 2>/dev/null; ` +
+      "echo swappiness=$(cat /proc/sys/vm/swappiness)",
+      30000).catch(e => ({ ok: false, stdout: "", error: String(e.message || e) }));
+    aksi.push(r.ok ? `swappiness=${L.swappiness} + jaringan diterapkan ke guest hidup (${cap(r.stdout).trim().split("\n").pop()})`
+                   : "terapkan langsung gagal: " + (r.error || "exec gagal"));
+    if (L.zramMiB !== before.zramMiB || L.zramAlgo !== before.zramAlgo) {
+      const guest = await getVm();
+      const z = await applyZram(guest);
+      aksi.push(z.ok ? `zram di-resize asli: ${z.targetMiB} MiB, algoritma aktual ${z.algoritmaAktual || "?"}${z.algoritmaAktual && z.algoritmaAktual !== L.zramAlgo ? ` (target ${L.zramAlgo} tidak didukung kernel guest ini)` : ""}`
+                     : "resize zram gagal (dicatat apa adanya): " + String(z.output || "").slice(0, 200));
+    }
+  } else if (!vm) {
+    aksi.push("VM belum boot: zram/swappiness/jaringan/CPU diterapkan saat boot berikutnya");
+  }
+  return { ok: true, aksi, status: await osSettingsStatus() };
+}
+async function applyAndroidSettings(body) {
+  osSettings = sanitizeOsSettings({ linux: osSettings.linux,
+    android: { ...osSettings.android, ...body } });
+  await saveOsSettings();
+  const berjalan = !!(tdProc && tdProc.exitCode === null);
+  return { ok: true,
+    aksi: ["tersimpan ke data/os-settings.json",
+      berjalan ? "Tinydroid sedang jalan: flag baru berlaku setelah stop + start lagi"
+               : "flag locale/sim/share/adb/serve berlaku saat Tinydroid start berikutnya",
+      "resolusi/DPI/RAM hanya saran tersimpan, tidak diklaim diterapkan"],
+    status: await osSettingsStatus() };
+}
+
+const headers = {
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Embedder-Policy": "require-corp",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff",
+  "Cache-Control": "no-store",
+};
+
+function readBody(req) {
+  return new Promise((resolveBody, reject) => {
+    let size = 0; const chunks = [];
+    req.on("data", c => {
+      size += c.length;
+      if (size > BODY_MAX) { reject(Object.assign(new Error("body terlalu besar"), { code: 413 })); req.destroy(); }
+      else chunks.push(c);
+    });
+    req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+function readBodyRaw(req, limit = UPLOAD_MAX) {
+  return new Promise((resolveBody, reject) => {
+    let size = 0; const chunks = [];
+    req.on("data", c => {
+      size += c.length;
+      if (size > limit) { reject(Object.assign(new Error("berkas terlalu besar"), { code: 413 })); req.destroy(); }
+      else chunks.push(c);
+    });
+    req.on("end", () => resolveBody(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+async function readJson(req) {
+  const text = await readBody(req);
+  try { return JSON.parse(text || "{}"); }
+  catch { throw Object.assign(new Error("JSON tidak valid"), { code: 400 }); }
+}
+
+
+/* ---------- Flatpak / Flathub: katalog asli + antrean persisten ----------
+   Biner flatpak terpasang asli di Alpine guest (apk, persisten lewat
+   packages.json), tetapi runtime-nya belum bisa menjalankan aplikasi di
+   unkernel: bubblewrap gagal "Failed to make / slave", user namespace
+   ditolak (Operation not permitted), tidak ada dbus, dan jaringan guest
+   hanya menjangkau mirror Alpine (remote Flathub SSL gagal). Karena itu
+   tombol pasang = antrean/daftar keinginan persisten, bukan pura-pura. */
+const flatpakQueueFile = join(dataDir, "flatpak-queue.json");
+const FLATPAK_ID_RE = /^[A-Za-z][\w-]*(\.[A-Za-z][\w-]*)+$/;
+async function readFlatpakQueue() {
+  const d = await readJsonFile(flatpakQueueFile, { antrean: [] });
+  return Array.isArray(d.antrean) ? d.antrean : [];
+}
+async function writeFlatpakQueue(antrean) {
+  await ensureData();
+  await writeFile(flatpakQueueFile, JSON.stringify({ antrean }, null, 2), "utf8");
+}
+async function flathubJson(path, opts) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch("https://flathub.org/api/v2" + path, {
+      ...opts, signal: ctl.signal,
+      headers: { "content-type": "application/json", ...(opts?.headers || {}) },
+    });
+    if (!r.ok) throw Object.assign(new Error("Flathub HTTP " + r.status), { code: 502 });
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+async function flatpakInfo(id) {
+  const [app, sum] = await Promise.all([
+    flathubJson("/appstream/" + encodeURIComponent(id)),
+    flathubJson("/summary/" + encodeURIComponent(id)).catch(() => null),
+  ]);
+  const rel = (app.releases || [])[0] || {};
+  return {
+    id: app.id || id, nama: app.name || id, ringkasan: app.summary || "",
+    pengembang: app.developer_name || "", ikon: app.icon || "",
+    lisensi: app.project_license || "", versi: rel.version || "",
+    runtime: sum?.metadata?.runtime || app.bundle?.runtime || "",
+    arsitektur: sum?.arches || [],
+    ukuranUnduh: sum?.download_size || 0, ukuranTerpasang: sum?.installed_size || 0,
+    beranda: app.urls?.homepage || "",
+    deskripsi: String(app.description || "").replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ").trim().slice(0, 600),
+  };
+}
+
+/* ---------- Web app / PWA persisten (data/webapps.json) ----------
+   POST {url}: fetch halaman (SSRF ditolak: localhost/IP privat/reserved,
+   termasuk hasil DNS dan tiap redirect), parse <link rel=manifest>,
+   ambil name/start_url/icons/theme_color manifest; fallback title+favicon.
+   Catatan DNS: 198.18.0.0/15 TIDAK diblokir karena itu range fake-IP proxy
+   (benchmarking RFC2544, bukan LAN); memblokirnya menolak semua situs
+   publik di jaringan berproxy fake-IP. */
+const webappsFile = join(dataDir, "webapps.json");
+async function readWebapps() {
+  const d = await readJsonFile(webappsFile, { webapps: [] });
+  return Array.isArray(d.webapps) ? d.webapps : [];
+}
+async function writeWebapps(webapps) {
+  await ensureData();
+  await writeFile(webappsFile, JSON.stringify({ webapps }, null, 2), "utf8");
+}
+function ipPrivat(ip) {
+  ip = String(ip).toLowerCase().replace(/^\[|\]$/g, "");
+  if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split(".").map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) || a >= 240 ||
+      (a === 192 && b === 0) || (a === 198 && b === 51) || (a === 203 && b === 0);
+  }
+  if (isIP(ip) === 6)
+    return ip === "::1" || ip === "::" || /^fe[89ab]/.test(ip) ||
+      /^f[cd]/.test(ip) || ip.startsWith("ff");
+  return true; // bukan IP valid = tolak
+}
+async function assertUrlPublik(u) {
+  if (!/^https?:$/.test(u.protocol))
+    throw Object.assign(new Error("hanya URL http/https"), { code: 400 });
+  const hn = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (hn === "localhost" || hn.endsWith(".localhost") || hn.endsWith(".local") ||
+      hn.endsWith(".internal") || hn.endsWith(".home.arpa"))
+    throw Object.assign(new Error("alamat lokal ditolak: " + hn), { code: 403 });
+  if (isIP(hn)) {
+    if (ipPrivat(hn))
+      throw Object.assign(new Error("IP privat/reserved ditolak: " + hn), { code: 403 });
+    return;
+  }
+  let hasil;
+  try { hasil = await dnsLookup(hn, { all: true }); }
+  catch { throw Object.assign(new Error("DNS tidak menemukan: " + hn), { code: 502 }); }
+  for (const h of hasil) {
+    const ip = h.address;
+    const fakeIpProxy = /^198\.1[89]\./.test(ip); // lihat catatan di atas
+    if (!fakeIpProxy && ipPrivat(ip))
+      throw Object.assign(new Error(`DNS ${hn} mengarah ke IP privat ${ip}, ditolak`), { code: 403 });
+  }
+}
+async function fetchPublik(urlAwal, maxBytes) {
+  let u = new URL(urlAwal);
+  for (let hop = 0; hop <= 5; hop++) {
+    await assertUrlPublik(u);
+    let r;
+    try {
+      r = await fetch(u, { redirect: "manual", signal: AbortSignal.timeout(10000),
+        headers: { "user-agent": "AsterOS-WebApp/0.1", accept: "text/html,application/json,*/*" } });
+    } catch (e) {
+      throw Object.assign(new Error("fetch gagal: " + (e.cause?.code || e.message)), { code: 502 });
+    }
+    if ([301, 302, 303, 307, 308].includes(r.status)) {
+      const loc = r.headers.get("location");
+      if (!loc) throw Object.assign(new Error("redirect tanpa Location"), { code: 502 });
+      u = new URL(loc, u);
+      continue;
+    }
+    if (!r.ok) throw Object.assign(new Error("HTTP " + r.status + " dari " + u.hostname), { code: 502 });
+    const chunks = []; let total = 0;
+    for await (const c of r.body) {
+      total += c.length;
+      if (total > maxBytes)
+        throw Object.assign(new Error("respons terlalu besar"), { code: 413 });
+      chunks.push(c);
+    }
+    const buf = Buffer.concat(chunks);
+    return { urlAkhir: u.href, type: r.headers.get("content-type") || "",
+      buf, teks: buf.toString("utf8") };
+  }
+  throw Object.assign(new Error("redirect terlalu banyak"), { code: 502 });
+}
+const decodeEntitas = s => String(s || "")
+  .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+  .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).trim();
+function attrsTag(tag) {
+  const out = {};
+  for (const m of tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))
+    out[m[1].toLowerCase()] = decodeEntitas(m[2] ?? m[3] ?? m[4] ?? "");
+  return out;
+}
+const ukuranIkon = sizes => {
+  if (!sizes) return 0;
+  if (/\bany\b/i.test(sizes)) return 4096;
+  return Math.max(0, ...[...String(sizes).matchAll(/(\d+)x(\d+)/gi)]
+    .map(m => Math.max(Number(m[1]), Number(m[2]))));
+};
+const warnaValid = w => /^#[0-9a-f]{3,8}$/i.test(String(w || "").trim())
+  ? String(w).trim().toLowerCase() : null;
+async function resolveWebapp(urlInput) {
+  let u;
+  try { u = new URL(String(urlInput || "").trim()); }
+  catch { throw Object.assign(new Error("URL tidak valid"), { code: 400 }); }
+  const page = await fetchPublik(u.href, 2 * 1024 * 1024);
+  const html = page.teks, base = page.urlAkhir;
+  const title = decodeEntitas((html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || "");
+  let manifestHref = null, themeMeta = null;
+  const ikonLink = [];
+  for (const m of html.matchAll(/<link\b[^>]*>/gi)) {
+    const a = attrsTag(m[0]), rel = String(a.rel || "").toLowerCase().split(/\s+/);
+    if (rel.includes("manifest") && a.href) manifestHref = a.href;
+    if ((rel.includes("icon") || rel.includes("apple-touch-icon")) && a.href &&
+        !/^data:/i.test(a.href))
+      ikonLink.push({ href: a.href, ukuran: ukuranIkon(a.sizes) });
+  }
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const a = attrsTag(m[0]);
+    if (String(a.name || "").toLowerCase() === "theme-color" && a.content) themeMeta = a.content;
+  }
+  let nama = title, url = base, ikon = null, warna = warnaValid(themeMeta), manifestUrl = null;
+  if (manifestHref) {
+    manifestUrl = new URL(manifestHref, base).href;
+    try {
+      const mf = await fetchPublik(manifestUrl, 512 * 1024);
+      const man = JSON.parse(mf.teks);
+      nama = String(man.name || man.short_name || nama || "").trim() || nama;
+      if (man.start_url) url = new URL(man.start_url, mf.urlAkhir).href;
+      warna = warnaValid(man.theme_color) || warnaValid(man.background_color) || warna;
+      const icons = (Array.isArray(man.icons) ? man.icons : [])
+        .filter(i => i && i.src && !/^data:/i.test(i.src))
+        .map(i => ({ src: new URL(i.src, mf.urlAkhir).href,
+          ukuran: ukuranIkon(i.sizes),
+          maskable: /\bmaskable\b/i.test(String(i.purpose || "")) }))
+        .sort((x, y) => (y.ukuran - x.ukuran) || (x.maskable - y.maskable));
+      if (icons.length) ikon = icons[0].src;
+    } catch (e) {
+      // Manifest rusak/tidak terjangkau: fallback title+favicon, catat alasannya.
+      manifestUrl = manifestUrl + " (gagal dibaca: " + String(e.message || e) + ")";
+    }
+  }
+  if (!ikon) {
+    ikonLink.sort((x, y) => y.ukuran - x.ukuran);
+    ikon = ikonLink.length ? new URL(ikonLink[0].href, base).href
+      : new URL("/favicon.ico", base).href;
+  }
+  nama = (nama || new URL(base).hostname).slice(0, 80);
+  const slug = nama.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "webapp";
+  const id = slug + "-" + createHash("sha256").update(url).digest("hex").slice(0, 8);
+  return { id, nama, url, ikon, warna, diunduh: new Date().toISOString(),
+    manifest: manifestUrl, sumberUrl: base };
+}
+
+const escAttr = s => String(s).replace(/"/g, "&quot;");
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  const send = (code, type, body) => {
+    res.writeHead(code, { ...headers, "Content-Type": type });
+    res.end(req.method === "HEAD" ? undefined : body);
+  };
+  const json = (code, obj) => send(code, "application/json; charset=utf-8", JSON.stringify(obj, null, 2));
+  try {
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (url.pathname === "/" || url.pathname === "/index.html")
+        return send(200, "text/html; charset=utf-8", await readFile(shellFile));
+      // ArtCraft office (WASM resmi storytold, paket artcraft-office):
+      // /artcraft/<wordcraft|gridcraft|deckcraft>/... dari artcraft/<app>-web/<app>-web-<versi>/
+      if (url.pathname.startsWith("/artcraft/")) {
+        const bagian = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+        const app = bagian[1];
+        if (!["wordcraft", "gridcraft", "deckcraft"].includes(app))
+          return json(404, { error: "aplikasi ArtCraft tidak dikenal" });
+        const dasar = join(root, "artcraft", app + "-web");
+        let sub = null;
+        try { sub = (await readdir(dasar)).find(n => n.startsWith(app + "-web-")); } catch {}
+        if (!sub) return json(404, { error: "paket artcraft-office belum terpasang" });
+        const rel = bagian.slice(2).join("/") || "index.html";
+        const abs = resolve(dasar, sub, rel);
+        if (!abs.startsWith(resolve(dasar, sub) + sep)) return json(400, { error: "path tidak valid" });
+        const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript",
+          ".wasm": "application/wasm", ".css": "text/css", ".json": "application/json",
+          ".ico": "image/x-icon", ".png": "image/png", ".svg": "image/svg+xml" }[extname(abs)] || "application/octet-stream";
+        try { return send(200, mime, await readFile(abs)); }
+        catch { return json(404, { error: "berkas ArtCraft tidak ada" }); }
+      }
+      if (url.pathname === "/api/game/library") return json(200, await gameLibrary());
+      if (url.pathname === "/api/game/perf") return json(200, await gamePerf());
+      if (url.pathname === "/api/monitor/live") return json(200, await monitorLive());
+      if (url.pathname === "/api/os/settings") return json(200, await osSettingsStatus());
+      if (url.pathname === "/api/ram/adaptive") return json(200, await ramStatus());
+      if (url.pathname === "/api/webapps") return json(200, { webapps: await readWebapps() });
+      if (url.pathname === "/api/status") return json(200, await status());
+      if (url.pathname === "/api/containers")
+        return json(200, { containers: await containers(), jaringanLokal: await jaringanLokal() });
+      if (url.pathname === "/api/storage") {
+        await ensureData();
+        const info = await storageInfo(dataDir, dirSize);
+        for (const f of info.folder) {
+          let berkas = 0;
+          try {
+            const hitung = async d => {
+              for (const e of await readdir(d, { withFileTypes: true })) {
+                if (e.isDirectory()) await hitung(join(d, e.name));
+                else if (e.isFile()) berkas++;
+              }
+            };
+            await hitung(join(dataDir, f.nama));
+          } catch {}
+          f.berkas = berkas;
+        }
+        return json(200, info);
+      }
+      if (url.pathname === "/api/packages/installed") {
+        const [terpasang, tersimpan] = await Promise.all([installedPackages(), savedPackages()]);
+        return json(200, { terpasang, tersimpan, catatan: "paket tersimpan dipasang ulang otomatis tiap VM boot" });
+      }
+      if (url.pathname === "/api/packages/search") {
+        const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
+        if (!/^[a-z0-9+_.-]{1,40}$/.test(q)) return json(400, { error: "kata cari tidak valid" });
+        const r = await execGuest("alpine", `apk search -v '*${q}*' 2>/dev/null | head -60`, 60000);
+        const hasil = String(r.stdout || "").split("\n").filter(Boolean).map(line => {
+          const m = line.match(/^(.+)-([0-9][^ ]*) - (.*)$/);
+          return m ? { nama: m[1], versi: m[2], deskripsi: m[3] } : { nama: line, versi: "", deskripsi: "" };
+        });
+        const terpasang = new Set((await installedPackages()).map(x => x.nama));
+        for (const h of hasil) h.terpasang = terpasang.has(h.nama);
+        return json(200, { q, hasil, exitCode: r.exitCode, error: r.error || null });
+      }
+      if (url.pathname === "/api/packages/info") {
+        const name = validPkg(url.searchParams.get("name"));
+        const r = await execGuest("alpine", `apk info -a ${name} 2>&1 | head -40`, 60000);
+        return json(200, { nama: name, info: r.stdout, exitCode: r.exitCode });
+      }
+      if (url.pathname === "/api/monitor") {
+        const procScript = "for p in /proc/[0-9]*; do set -- $(cat $p/stat 2>/dev/null); " +
+          "[ -n \"$1\" ] && echo \"$1|$(( ${14:-0} + ${15:-0} ))|$3|$2\"; done";
+        const procRss = "for p in /proc/[0-9]*; do echo \"$(basename $p)|$(awk '/VmRSS/{print \$2}' $p/status 2>/dev/null)\"; done";
+        const script = "echo ===STAT===; cat /proc/stat; echo ===NETDEV===; cat /proc/net/dev; " +
+          "echo ===DISKSTATS===; cat /proc/diskstats; echo ===UPTIME1===; cat /proc/uptime; echo ===PROCS===; " + procScript + "; " +
+          "sleep 1; echo ===INTERVAL===; echo 1; " +
+          "echo ===STAT2===; cat /proc/stat; echo ===NETDEV2===; cat /proc/net/dev; " +
+          "echo ===DISKSTATS2===; cat /proc/diskstats; echo ===UPTIME2===; cat /proc/uptime; echo ===PROCS2===; " + procScript + "; " +
+          "echo ===PROCRSS===; " + procRss + "; " +
+          "echo ===UPTIME===; uptime; echo ===UPTIMESEC===; cat /proc/uptime; " +
+          "echo ===LOAD===; cat /proc/loadavg; " +
+          "echo ===FREE===; free -m; echo ===SWAP===; cat /proc/swaps; " +
+          "echo ===DF===; df -h / /opt/alpine 2>/dev/null; echo ===DFK===; df -k / /opt/alpine 2>/dev/null | tail -n +2; " +
+          "echo ===PS===; ps; " +
+          "echo ===NET===; aster-net list; echo ===MEM===; head -5 /proc/meminfo; " +
+          "echo ===MEMINFO===; cat /proc/meminfo";
+        const r = await execGuest("host", script, 30000);
+        const sections = {};
+        let cur = null;
+        for (const line of String(r.stdout || "").split("\n")) {
+          const m = line.match(/^===(\w+)===$/);
+          if (m) { cur = m[1].toLowerCase(); sections[cur] = ""; }
+          else if (cur) sections[cur] += line + "\n";
+        }
+        for (const k in sections) sections[k] = sections[k].trim();
+        const live = await monitorLive();
+        return json(200, { vmHidup: !!vm, bootMs: r.bootMs ?? null, sections,
+          host: live.host, backend: live.backend, penyimpanan: live.penyimpanan,
+          guest: r.ok ? parseGuestMonitor(sections)
+            : { boot: !!vm, error: r.error || "exec guest gagal" },
+          tinydroid: live.tinydroid,
+          containers: await containers(), jaringanLokal: await jaringanLokal(),
+          error: r.error || null });
+      }
+if (url.pathname === "/api/flatpak/search") {
+        const q = String(url.searchParams.get("q") || "").trim();
+        if (!/^[\w .+-]{1,60}$/.test(q)) return json(400, { error: "kata cari tidak valid" });
+        const d = await flathubJson("/search", { method: "POST", body: JSON.stringify({ query: q }) });
+        const antrean = new Set((await readFlatpakQueue()).map(x => x.id));
+        const hasil = (d.hits || []).slice(0, 24).map(h => ({
+          id: h.app_id || String(h.id || "").replace(/_/g, "."),
+          nama: h.name || "", ringkasan: h.summary || "", ikon: h.icon || "",
+          pengembang: h.developer_name || "", lisensi: h.project_license || "",
+          arsitektur: h.arches || [], terverifikasi: !!h.verification_verified,
+          unduhanSebulan: h.installs_last_month || 0,
+          antre: antrean.has(h.app_id || String(h.id || "").replace(/_/g, ".")),
+        })).filter(h => FLATPAK_ID_RE.test(h.id));
+        return json(200, { q, hasil, sumber: "Flathub (flathub.org/api/v2)" });
+      }
+      if (url.pathname === "/api/flatpak/info") {
+        const id = String(url.searchParams.get("id") || "");
+        if (!FLATPAK_ID_RE.test(id)) return json(400, { error: "id Flatpak tidak valid" });
+        return json(200, await flatpakInfo(id));
+      }
+if (url.pathname === "/api/flatpak/icon") {
+        const target = String(url.searchParams.get("u") || "");
+        let u;
+        try { u = new URL(target); } catch { return json(400, { error: "url ikon tidak valid" }); }
+        if (u.protocol !== "https:" || u.hostname !== "dl.flathub.org")
+          return json(400, { error: "ikon hanya dari dl.flathub.org" });
+        const r = await fetch(u);
+        if (!r.ok) return json(502, { error: "ikon Flathub HTTP " + r.status });
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 512 * 1024) return json(413, { error: "ikon terlalu besar" });
+        res.writeHead(200, { ...headers,
+          "Content-Type": r.headers.get("content-type") || "image/png",
+          "Cache-Control": "public, max-age=86400" });
+        return res.end(req.method === "HEAD" ? undefined : buf);
+      }
+      if (url.pathname === "/api/webapps/icon") {
+        const target = String(url.searchParams.get("u") || "");
+        try {
+          const r = await fetchPublik(target, 512 * 1024);
+          if (r.type && !r.type.startsWith("image/"))
+            return json(502, { error: "ikon webapp bukan gambar" });
+          res.writeHead(200, { ...headers,
+            "Content-Type": r.type || "image/png",
+            "Cache-Control": "public, max-age=86400" });
+          return res.end(req.method === "HEAD" ? undefined : r.buf);
+        } catch (e) { return json(e.code || 502, { error: e.message }); }
+      }
+      if (url.pathname === "/api/flatpak/queue")
+        return json(200, { antrean: await readFlatpakQueue() });
+      if (url.pathname === "/api/flatpak/status") {
+        const tersimpan = await savedPackages();
+        let uji = null;
+        if (vm) {
+          const r = await execGuest("alpine",
+            "flatpak --version 2>&1; bwrap --ro-bind / / --dev /dev echo bwrap-ok 2>&1; unshare -Urm echo userns-ok 2>&1", 30000)
+            .catch(e => ({ stdout: "", error: String(e.message || e) }));
+          uji = { output: cap(r.stdout), bwrapJalan: /bwrap-ok/.test(r.stdout || ""),
+            usernsJalan: /userns-ok/.test(r.stdout || "") };
+        }
+        return json(200, {
+          paketTerpasang: tersimpan.includes("flatpak"),
+          catatan: "Aplikasi Flatpak belum bisa dijalankan di unkernel: bubblewrap gagal membuat mount slave, user namespace ditolak, dbus tidak ada, dan jaringan guest hanya menjangkau mirror Alpine. Aplikasi Flathub masuk antrean persisten sampai runtime-nya bisa jalan.",
+          uji, antrean: await readFlatpakQueue(),
+        });
+      }
+      if (url.pathname === "/api/android/tinydroid/status")
+        return json(200, await tinydroidStatus());
+      if (url.pathname === "/api/android") {
+        const antrean = await readQueue();
+        for (const a of antrean) {
+          try { a.ukuran = (await stat(join(dataDir, "APK", a.nama))).size; a.berkasAda = true; }
+          catch { a.berkasAda = false; }
+        }
+        return json(200, { tinydroid: await tinydroidStatus(),
+          jaringan: { hostDariApk: "10.0.2.2", backendDariApk: "http://10.0.2.2:8787",
+            adb: "127.0.0.1:5555", folderBersama: "/sdcard/Computer",
+            catatan: "APK -> backend AsterOS lewat 10.0.2.2:8787 (/api/status, /api/exec, /api/files). Container Alpine hidup di unkernel, jadi APK tidak menembak IP container langsung; backend yang meneruskan." },
+          microg: { terintegrasi: false,
+            apkSiap: antrean.filter(a => String(a.sumber || "").startsWith("microG")).map(a => a.nama),
+            catatan: antrean.some(a => String(a.sumber || "").startsWith("microG"))
+              ? "APK microG asli sudah di antrean; pasang lewat Tinydroid. Berfungsi penuh butuh signature spoofing; Play Integrity tetap tidak lolos."
+              : "microG belum disiapkan. Tombol Siapkan APK microG mengunduh GmsCore+GsfProxy+FakeStore asli dari repo resmi microg.org ke antrean." },
+          antrean });
+      }
+      if (url.pathname === "/api/android/fdroid/info") {
+        const id = String(url.searchParams.get("packageId") || "");
+        if (!/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(id)) return json(400, { error: "packageId tidak valid" });
+        const r = await fetch(`https://f-droid.org/api/v1/packages/${id}`);
+        if (!r.ok) return json(404, { error: "paket tidak ditemukan di F-Droid" });
+        const d = await r.json();
+        const v = (d.packages || []).find(x => x.versionCode === d.suggestedVersionCode) || (d.packages || [])[0];
+        return json(200, { packageId: id, versi: v?.versionName || "", versionCode: d.suggestedVersionCode,
+          url: `https://f-droid.org/repo/${id}_${d.suggestedVersionCode}.apk` });
+      }
+      if (url.pathname.startsWith("/api/state/")) {
+        const name = url.pathname.slice("/api/state/".length);
+        if (!STATE_NAMES.has(name)) return json(404, { error: "state tidak dikenal" });
+        return json(200, await readJsonFile(join(dataDir, `state-${name}.json`), {}));
+      }
+      if (url.pathname === "/api/search") {
+        const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
+        if (!q) return json(200, { berkas: [], paket: [], apk: [] });
+        const berkas = (await walkFiles("", [])).filter(i => i.nama.toLowerCase().includes(q)).slice(0, 30);
+        let paket = [];
+        try { paket = (await installedPackages()).filter(x => x.nama.includes(q)).slice(0, 20); } catch {}
+        const apk = (await readQueue()).filter(a => a.nama.toLowerCase().includes(q));
+        return json(200, { q, berkas, paket, apk });
+      }
+      if (url.pathname === "/api/files/download") {
+        const { abs, rel } = await safeExisting(url.searchParams.get("path") || "");
+        const st = await stat(abs);
+        if (!st.isFile()) return json(400, { error: "bukan berkas" });
+        if (st.size > 128 * 1024 * 1024) return json(413, { error: "berkas terlalu besar" });
+        const nama = rel.split("/").pop().replace(/"/g, "");
+        res.writeHead(200, { ...headers,
+          "Content-Type": MIME[extOf(nama)] || "application/octet-stream",
+          "Content-Disposition": `${url.searchParams.get("inline") ? "inline" : "attachment"}; filename="${nama}"`,
+          "Content-Length": st.size });
+        return res.end(req.method === "HEAD" ? undefined : await readFile(abs));
+      }
+
+      if (url.pathname === "/api/browser/status")
+        return json(200, { servo: await servoStatus(), chromium: await chromiumStatus(),
+          host: { aktif: true, catatan: "Mode Host memakai WebView/WebKit mesin OS host lewat iframe; situs yang menolak iframe jatuh ke Proxy/Servo/Chromium." },
+          proxy: { aktif: true, catatan: "Proxy backend + webview host untuk interaksi; alamat lokal/pribadi ditolak." } });
+      if (url.pathname === "/api/browser/servo") {
+        const w = Math.min(1600, Math.max(320, Number(url.searchParams.get("w")) || 1000));
+        const h = Math.min(1600, Math.max(320, Number(url.searchParams.get("h")) || 750));
+        const buf = await servoRender(url.searchParams.get("url") || "", w, h);
+        res.writeHead(200, { ...headers, "Content-Type": "image/png", "Content-Length": buf.length });
+        return res.end(buf);
+      }
+      if (url.pathname === "/api/browser/chromium") {
+        const w = Math.min(1600, Math.max(320, Number(url.searchParams.get("w")) || 1000));
+        const h = Math.min(1600, Math.max(320, Number(url.searchParams.get("h")) || 750));
+        const buf = await chromiumRender(url.searchParams.get("url") || "", w, h);
+        res.writeHead(200, { ...headers, "Content-Type": "image/png", "Content-Length": buf.length });
+        return res.end(buf);
+      }
+      if (url.pathname === "/api/proxy") {
+        const target = String(url.searchParams.get("url") || "");
+        let u;
+        try { u = new URL(target); } catch { return json(400, { error: "URL tidak valid" }); }
+        if (!/^https?:$/.test(u.protocol)) return json(400, { error: "hanya http/https" });
+        const hn = u.hostname.toLowerCase();
+        if (hn === "localhost" || hn.endsWith(".local") || /^127\./.test(hn) ||
+            /^10\./.test(hn) || /^192\.168\./.test(hn) || /^172\.(1[6-9]|2\d|3[01])\./.test(hn) ||
+            hn === "::1" || hn === "0.0.0.0")
+          return json(403, { error: "alamat lokal/pribadi ditolak" });
+        const r = await fetch(u, { redirect: "follow",
+          headers: { "user-agent": "AsterOS-Browser/0.1 (webview host; Servo belum terintegrasi)" } });
+        const type = r.headers.get("content-type") || "application/octet-stream";
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 16 * 1024 * 1024) return json(413, { error: "halaman terlalu besar" });
+        if (type.includes("text/html")) {
+          let html = buf.toString("utf8");
+          html = html.replace(/<meta[^>]+http-equiv=["']?content-security-policy["']?[^>]*>/gi, "");
+          const base = `<base href="${escAttr(r.url)}">`;
+          html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + base) : base + html;
+          return send(200, "text/html; charset=utf-8", html);
+        }
+        res.writeHead(200, { ...headers, "Content-Type": type, "Content-Length": buf.length });
+        return res.end(req.method === "HEAD" ? undefined : buf);
+      }
+      if (url.pathname === "/api/notifications")
+        return json(200, { notifikasi: await readNotifs() });
+      if (url.pathname === "/api/files/info")
+        return json(200, await fileInfo(url.searchParams.get("path") || ""));
+      if (url.pathname === "/api/files") return json(200, await listFiles(url.searchParams.get("path") || ""));
+      if (url.pathname === "/api/files/read") {
+        const { abs, rel } = await safeExisting(url.searchParams.get("path") || "");
+        const st = await stat(abs);
+        if (!st.isFile()) return json(400, { error: "bukan berkas" });
+        if (st.size > FILE_MAX) return json(413, { error: "berkas terlalu besar untuk dibaca sebagai teks" });
+        return json(200, { path: rel, content: await readFile(abs, "utf8"), ukuran: st.size });
+      }
+      return json(404, { error: "tidak ditemukan", path: url.pathname });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/terminal/session") {
+      const { container = osSettings.linux.containerAktif } = await readJson(req);
+      if (!CONTAINERS.includes(container)) return json(400, { error: "container tidak dikenal" });
+      const sess = await ptyStart(container);
+      const out = stripAnsi(sess.buf); sess.buf = "";
+      return json(200, { ok: true, id: sess.id, container, pty: true, output: out });
+    }
+    if (req.method === "POST" && url.pathname === "/api/terminal/send") {
+      const { id, data = "" } = await readJson(req);
+      const sess = ptySessions.get(String(id));
+      if (!sess) return json(404, { error: "sesi terminal tidak ada (backend restart?)" });
+      const line = String(data).slice(0, EXEC_CMD_MAX);
+      await sess.pty.write(line + "\n");
+      // Tunggu output tenang (prompt kembali) maks 25 detik.
+      let last = sess.buf.length, quiet = 0;
+      const deadline = Date.now() + 25000;
+      while (Date.now() < deadline && !sess.ended) {
+        await new Promise(r => setTimeout(r, 350));
+        if (sess.buf.length === last) { if (++quiet >= 3) break; }
+        else { quiet = 0; last = sess.buf.length; }
+      }
+      const out = stripAnsi(sess.buf); sess.buf = "";
+      return json(200, { ok: true, id: sess.id, ended: sess.ended, output: cap(out) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/terminal/close") {
+      const { id } = await readJson(req);
+      const sess = ptySessions.get(String(id));
+      if (sess) { try { await sess.pty.close(); } catch {} ptySessions.delete(sess.id); }
+      return json(200, { ok: true });
+    }
+    if (req.method === "POST" && url.pathname === "/api/game/optimize") {
+      const { on, target, nama } = await readJson(req);
+      const t = ["android", "linux", "web"].includes(target) ? target : null;
+      const n = String(nama || "").slice(0, 120).replace(/[^\w .@/-]/g, "") || null;
+      return json(200, await gameOptimize(!!on, t, n));
+    }
+    if (req.method === "POST" && url.pathname === "/api/exec") {
+      const { container = osSettings.linux.containerAktif, command = "" } = await readJson(req);
+      if (!CONTAINERS.includes(container)) return json(400, { error: "container tidak dikenal", container: CONTAINERS });
+      const cmd = String(command).trim();
+      if (!cmd) return json(400, { error: "perintah kosong" });
+      if (cmd.length > EXEC_CMD_MAX) return json(413, { error: "perintah terlalu panjang" });
+      return json(200, await execGuest(container, cmd));
+    }
+    if (req.method === "POST" && (url.pathname === "/api/packages/install" || url.pathname === "/api/packages/remove")) {
+      const { name } = await readJson(req);
+      const pkg = validPkg(name);
+      const pasang = url.pathname.endsWith("install");
+      if (!pasang && PKG_CORE.has(pkg))
+        return json(400, { error: `${pkg} paket inti sistem, tidak boleh dihapus` });
+      const r = await execGuest("alpine",
+        pasang ? `apk add ${pkg} 2>&1` : `apk del ${pkg} 2>&1`, 180000);
+      const sukses = r.ok && r.exitCode === 0;
+      if (sukses) {
+        let pkgs = await savedPackages();
+        pkgs = pasang ? [...new Set([...pkgs, pkg])] : pkgs.filter(x => x !== pkg);
+        await ensureData();
+        await writeFile(savedPkgsFile, JSON.stringify({ packages: pkgs }, null, 2), "utf8");
+      }
+      if (sukses) await addNotif(pasang ? `Paket ${pkg} terpasang` : `Paket ${pkg} dihapus`,
+        pasang ? "Terpasang asli di Alpine, dipasang ulang tiap boot." : "Dihapus dari Alpine.", "store");
+      return json(sukses ? 200 : 502, { ok: sukses, nama: pkg, aksi: pasang ? "pasang" : "hapus",
+        output: cap(r.stdout) + (r.stderr ? "\n" + cap(r.stderr) : ""),
+        exitCode: r.exitCode, error: r.error || (sukses ? null : "apk gagal — lihat output"),
+        tersimpan: await savedPackages() });
+    }
+    if (req.method === "POST" && url.pathname === "/api/ram/adaptive") {
+      const { mode, targetMiB } = await readJson(req);
+      if (mode != null && !["auto", "manual"].includes(mode))
+        return json(400, { error: "mode harus \"auto\" atau \"manual\"", langkahMiB: RAM_STEPS });
+      if (targetMiB != null && !RAM_STEPS.includes(Number(targetMiB)))
+        return json(400, { error: "targetMiB harus salah satu langkah", langkahMiB: RAM_STEPS });
+      if (mode == null && targetMiB == null)
+        return json(400, { error: "isi {mode:\"auto\"|\"manual\"} atau {targetMiB}", langkahMiB: RAM_STEPS });
+      if (targetMiB != null) {
+        // Target eksplisit = manual, kecuali mode:"auto" juga diminta.
+        ramMode = mode === "auto" ? "auto" : "manual";
+        const hasil = await applyRamTarget(Number(targetMiB), "manual", "target manual dari shell");
+        return json(200, { ...hasil, status: await ramStatus() });
+      }
+      ramMode = mode;
+      if (mode === "manual") {
+        ramLastDecision = { waktu: new Date().toISOString(), sumber: "manual", aksi: "tetap",
+          dariMiB: guestRamMiB, keMiB: guestRamMiB, alasan: "mode auto dimatikan" };
+        return json(200, { ok: true, berubah: false, mode: ramMode, alokasiMiB: guestRamMiB,
+          pemberitahuan: "Mode RAM adaptif otomatis dimatikan; alokasi tetap " + guestRamMiB + " MiB.",
+          status: await ramStatus() });
+      }
+      const keputusan = await evaluateRamAuto();
+      return json(200, { ok: true, mode: ramMode, alokasiMiB: guestRamMiB,
+        berubah: keputusan.aksi === "naik" || keputusan.aksi === "turun",
+        pemberitahuan: keputusan.aksi === "naik" || keputusan.aksi === "turun"
+          ? `RAM guest diubah ${keputusan.dariMiB} -> ${keputusan.keMiB} MiB (auto); VM boot ulang pada perintah berikutnya.`
+          : `Mode auto aktif, alokasi tetap ${guestRamMiB} MiB: ${keputusan.alasan}`,
+        keputusanTerakhir: keputusan, status: await ramStatus() });
+    }
+    if (req.method === "POST" && url.pathname === "/api/webapps") {
+      const { url: urlInput } = await readJson(req);
+      const entry = await resolveWebapp(urlInput);
+      const webapps = await readWebapps();
+      const i = webapps.findIndex(x => x.id === entry.id || x.url === entry.url);
+      const sudahAda = i >= 0;
+      if (sudahAda) webapps[i] = { ...webapps[i], ...entry, id: webapps[i].id };
+      else webapps.push(entry);
+      await writeWebapps(webapps);
+      const tersimpan = sudahAda ? webapps[i] : entry;
+      await addNotif(`Web app ${tersimpan.nama} ${sudahAda ? "diperbarui" : "ditambahkan"}`,
+        tersimpan.url, "browser").catch(() => {});
+      return json(200, { ok: true, sudahAda, webapp: tersimpan, webapps });
+    }
+    if (req.method === "POST" && url.pathname === "/api/os/linux") {
+      return json(200, await applyLinuxSettings(await readJson(req)));
+    }
+    if (req.method === "POST" && url.pathname === "/api/os/android") {
+      return json(200, await applyAndroidSettings(await readJson(req)));
+    }
+    if (req.method === "POST" && url.pathname === "/api/vm/restart") {
+      const r = await enqueueVmRestart(null, true);
+      return json(200, { ok: true, alokasiMiB: guestRamMiB, vmHidupSebelumnya: r.vmHidupSebelumnya,
+        catatan: "VM dimatikan lewat antrean serial; perintah berikutnya boot bersih + pasang ulang paket tersimpan" });
+    }
+    if (req.method === "POST" && url.pathname === "/api/system/zram") {
+      const { on } = await readJson(req);
+      const r = await execGuest("host", on
+        ? "(swapon /dev/zram0 2>/dev/null || (mkswap /dev/zram0 >/dev/null 2>&1; swapon /dev/zram0)); cat /proc/swaps"
+        : "swapoff /dev/zram0 2>&1; cat /proc/swaps", 30000);
+      return json(200, { ok: r.ok, on: !!on, output: r.stdout, error: r.error || null });
+    }
+    if (req.method === "POST" && url.pathname === "/api/files/upload") {
+      const dir = url.searchParams.get("path") || "";
+      const nama = String(url.searchParams.get("name") || "").split(/[\\/]/).pop();
+      if (!nama || nama === "." || nama === "..") return json(400, { error: "nama berkas tidak valid" });
+      const buf = await readBodyRaw(req);
+      const { abs, rel } = safePath((dir ? dir + "/" : "") + nama);
+      await mkdir(dirname(abs), { recursive: true });
+      await safeExisting(dirname(rel) === "." ? "" : dirname(rel));
+      await writeFile(abs, buf);
+      return json(200, { ok: true, path: rel, ukuran: buf.length });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/android/tinydroid/start") {
+      const r = await startTinydroid(null);
+      return json(r.ok ? 200 : 502, r);
+    }
+    if (req.method === "POST" && url.pathname === "/api/android/tinydroid/stop") {
+      if (tdProc && tdProc.exitCode === null) tdProc.kill();
+      tdProc = null;
+      return json(200, { ok: true, ...(await tinydroidStatus()) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/android/run") {
+      const { nama: namaRaw } = await readJson(req);
+      const nama = String(namaRaw || "").split(/[\\/]/).pop();
+      if (!/\.apk$/i.test(nama || "")) return json(400, { error: "nama APK tidak valid" });
+      const apkPath = join(dataDir, "APK", nama);
+      try { await stat(apkPath); }
+      catch { return json(404, { error: "berkas APK tidak ada di data/APK: " + nama }); }
+      const r = await startTinydroid(apkPath);
+      const q = await readQueue();
+      const i = q.findIndex(x => x.nama === nama);
+      if (i >= 0) {
+        q[i].status = r.ok ? "dipasang/dijalankan di Tinydroid"
+          : "gagal jalan: " + String(r.error || "lihat log Tinydroid").slice(0, 200);
+        q[i].terakhirDicoba = new Date().toISOString();
+        await writeQueue(q);
+      }
+      if (r.ok) await addNotif(`APK ${nama} jalan di Tinydroid`,
+        "Layar Android: " + r.urlLayar, "android");
+      return json(r.ok ? 200 : 502, { ...r, nama, antrean: q });
+    }
+    if (req.method === "POST" && url.pathname === "/api/android/apk") {
+      const nama = String(url.searchParams.get("name") || "").split(/[\\/]/).pop();
+      if (!/\.apk$/i.test(nama || "")) return json(400, { error: "berkas harus .apk" });
+      const buf = await readBodyRaw(req, 256 * 1024 * 1024);
+      await ensureData();
+      const { abs } = safePath("APK/" + nama);
+      await writeFile(abs, buf);
+      const info = parseApk(buf);
+      const antrean = await queueAdd({ nama, ukuran: buf.length, sumber: "sideload",
+        status: "antre — siap dipasang ke Tinydroid", info,
+        ditambah: new Date().toISOString() });
+      await addNotif(`APK ${nama} masuk antrean`,
+        "Tersimpan persisten; pasang dari jendela Android.", "android");
+      return json(200, { ok: true, nama, ukuran: buf.length, info, antrean });
+    }
+    if (req.method === "POST" && url.pathname === "/api/android/fdroid") {
+      const { packageId } = await readJson(req);
+      const id = String(packageId || "");
+      if (!/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(id)) return json(400, { error: "packageId tidak valid" });
+      const meta = await (await fetch(`https://f-droid.org/api/v1/packages/${id}`)).json().catch(() => null);
+      if (!meta || !meta.suggestedVersionCode) return json(404, { error: "paket tidak ditemukan di F-Droid" });
+      const v = (meta.packages || []).find(x => x.versionCode === meta.suggestedVersionCode);
+      const apkUrl = `https://f-droid.org/repo/${id}_${meta.suggestedVersionCode}.apk`;
+      const r = await fetch(apkUrl);
+      if (!r.ok) return json(502, { error: "unduhan APK F-Droid gagal: HTTP " + r.status });
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > 256 * 1024 * 1024) return json(413, { error: "APK terlalu besar" });
+      await ensureData();
+      const nama = `${id}_${meta.suggestedVersionCode}.apk`;
+      await writeFile(join(dataDir, "APK", nama), buf);
+      const info = parseApk(buf);
+      const antrean = await queueAdd({ nama, ukuran: buf.length, sumber: "F-Droid",
+        packageId: id, versi: v?.versionName || String(meta.suggestedVersionCode),
+        status: "antre — siap dipasang ke Tinydroid", info,
+        ditambah: new Date().toISOString() });
+      await addNotif(`Unduhan F-Droid selesai: ${nama}`,
+        "APK asli terunduh dan masuk antrean install.", "fdroid");
+      return json(200, { ok: true, nama, ukuran: buf.length, versi: v?.versionName || "", info, antrean });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/android/microg") {
+      // APK microG ASLI dari repo F-Droid resmi microG (microg.org):
+      // GmsCore + GsfProxy + FakeStore, masuk antrean yang sama.
+      const idx = await (await fetch("https://microg.org/fdroid/repo/index-v1.json")).json().catch(() => null);
+      if (!idx || !idx.packages) return json(502, { error: "indeks repo microG tidak terjangkau" });
+      await ensureData();
+      const berkas = [];
+      for (const id of ["com.google.android.gms", "com.google.android.gsf", "com.android.vending"]) {
+        const v = (idx.packages[id] || [])[0];
+        if (!v) continue;
+        const nama = v.apkName;
+        let buf = null;
+        try { buf = await readFile(join(dataDir, "APK", nama)); } catch {}
+        if (!buf || buf.length !== v.size) {
+          const r = await fetch("https://microg.org/fdroid/repo/" + nama);
+          if (!r.ok) return json(502, { error: "unduhan microG gagal: HTTP " + r.status + " " + nama });
+          buf = Buffer.from(await r.arrayBuffer());
+          await writeFile(join(dataDir, "APK", nama), buf);
+        }
+        await queueAdd({ nama, ukuran: buf.length, sumber: "microG (repo resmi microg.org)",
+          packageId: id, versi: v.versionName,
+          status: "antre — siap dipasang ke Tinydroid (butuh signature spoofing agar berfungsi penuh)",
+          info: parseApk(buf), ditambah: new Date().toISOString() });
+        berkas.push({ nama, packageId: id, versi: v.versionName, ukuran: buf.length });
+      }
+      await addNotif("APK microG asli siap di antrean",
+        berkas.map(b => b.nama).join(", ") + " — pasang lewat jendela Android.", "microg");
+      return json(200, { ok: true, berkas,
+        catatan: "microG terunduh asli; berfungsi penuh butuh signature spoofing di Tinydroid, Play Integrity tetap tidak lolos." });
+    }
+if (req.method === "POST" && url.pathname === "/api/flatpak/queue") {
+      const { id } = await readJson(req);
+      if (!FLATPAK_ID_RE.test(String(id || "")))
+        return json(400, { error: "id Flatpak tidak valid" });
+      const info = await flatpakInfo(id);
+      let q = await readFlatpakQueue();
+      const entry = { ...info, status: "antre — runtime Flatpak belum bisa jalan di unkernel",
+        ditambah: new Date().toISOString() };
+      const i = q.findIndex(x => x.id === id);
+      if (i >= 0) q[i] = { ...q[i], ...entry }; else q.push(entry);
+      await writeFlatpakQueue(q);
+      await addNotif(`Flatpak ${info.nama} masuk antrean`,
+        "Runtime Flatpak belum bisa jalan di unkernel — antrean tersimpan persisten.", "store");
+      return json(200, { ok: true, antrean: q });
+    }
+    if (req.method === "POST" && url.pathname.startsWith("/api/state/")) {
+      const name = url.pathname.slice("/api/state/".length);
+      if (!STATE_NAMES.has(name)) return json(404, { error: "state tidak dikenal" });
+      const body = await readJson(req);
+      if (JSON.stringify(body).length > 262144) return json(413, { error: "state terlalu besar" });
+      await ensureData();
+      await writeFile(join(dataDir, `state-${name}.json`), JSON.stringify(body, null, 2), "utf8");
+      return json(200, { ok: true, name });
+    }
+    if ((req.method === "POST" || req.method === "PUT") && url.pathname === "/api/files/write") {
+      const { path: rel = "", content = "" } = await readJson(req);
+      if (!String(rel).trim()) return json(400, { error: "path kosong" });
+      if (Buffer.byteLength(String(content)) > FILE_MAX)
+        return json(413, { error: `berkas melebihi ${FILE_MAX / 1024} KB` });
+      const { abs, rel: clean } = safePath(rel);
+      await mkdir(dirname(abs), { recursive: true });
+      await safeExisting(dirname(clean) === "." ? "" : dirname(clean)); // cek symlink induk
+      await writeFile(abs, String(content), "utf8");
+      return json(200, { ok: true, path: clean, ukuran: Buffer.byteLength(String(content)) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/notifications") {
+      const { judul, isi, app } = await readJson(req);
+      if (!String(judul || "").trim()) return json(400, { error: "judul kosong" });
+      return json(200, { ok: true, notifikasi: await addNotif(judul, isi, app) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/notifications/read") {
+      const list = (await readNotifs()).map(n => ({ ...n, dibaca: true }));
+      await writeNotifs(list);
+      return json(200, { ok: true, notifikasi: list });
+    }
+    if (req.method === "POST" && url.pathname === "/api/files/rename") {
+      const { path: rel = "", name = "" } = await readJson(req);
+      const src = await safeExisting(rel);
+      if (!src.rel) return json(400, { error: "folder data tidak boleh diganti nama" });
+      const nama = validName(name);
+      const destRel = (dirname(src.rel) === "." ? "" : dirname(src.rel) + "/") + nama;
+      const dest = safePath(destRel);
+      try { await stat(dest.abs);
+        return json(409, { error: "nama sudah dipakai: " + nama }); } catch {}
+      await rename(src.abs, dest.abs);
+      return json(200, { ok: true, path: dest.rel });
+    }
+    if (req.method === "POST" &&
+        (url.pathname === "/api/files/copy" || url.pathname === "/api/files/move")) {
+      const { from = "", toDir = "" } = await readJson(req);
+      const src = await safeExisting(from);
+      if (!src.rel) return json(400, { error: "folder data tidak boleh disalin/dipindah" });
+      const dstDir = await safeExisting(toDir || "");
+      const dstStat = await stat(dstDir.abs);
+      if (!dstStat.isDirectory()) return json(400, { error: "tujuan bukan folder" });
+      if (dstDir.rel === src.rel || dstDir.rel.startsWith(src.rel + "/"))
+        return json(400, { error: "tidak bisa memindah folder ke dalam dirinya sendiri" });
+      const nama = await uniqueDest(dstDir.abs, src.rel.split("/").pop());
+      const destRel = dstDir.rel ? dstDir.rel + "/" + nama : nama;
+      const dest = safePath(destRel);
+      if (url.pathname.endsWith("copy"))
+        await cp(src.abs, dest.abs, { recursive: true });
+      else
+        await rename(src.abs, dest.abs);
+      return json(200, { ok: true, path: dest.rel });
+    }
+    if (req.method === "POST" && url.pathname === "/api/files/mkdir") {
+      const { path: rel = "" } = await readJson(req);
+      const { abs, rel: clean } = safePath(rel);
+      if (!clean) return json(400, { error: "path kosong" });
+      await mkdir(abs, { recursive: true });
+      return json(200, { ok: true, path: clean });
+    }
+    if (req.method === "DELETE" && url.pathname === "/api/webapps") {
+      const id = String(url.searchParams.get("id") || "");
+      if (!id) return json(400, { error: "isi ?id=<id webapp>" });
+      const sebelum = await readWebapps();
+      const webapps = sebelum.filter(x => x.id !== id);
+      if (webapps.length === sebelum.length)
+        return json(404, { ok: false, error: "webapp tidak ditemukan: " + id, webapps });
+      await writeWebapps(webapps);
+      return json(200, { ok: true, dihapus: id, webapps });
+    }
+if (req.method === "DELETE" && url.pathname === "/api/flatpak/queue") {
+      const id = String(url.searchParams.get("id") || "");
+      const q = (await readFlatpakQueue()).filter(x => x.id !== id);
+      await writeFlatpakQueue(q);
+      return json(200, { ok: true, antrean: q });
+    }
+    if (req.method === "DELETE" && url.pathname === "/api/android/queue") {
+      const nama = String(url.searchParams.get("name") || "").split(/[\\/]/).pop();
+      let q = await readQueue();
+      q = q.filter(x => x.nama !== nama);
+      await writeQueue(q);
+      if (url.searchParams.get("hapusFile") === "1" && nama)
+        await rm(join(dataDir, "APK", nama), { force: true });
+      return json(200, { ok: true, antrean: q });
+    }
+    if (req.method === "DELETE" && url.pathname === "/api/notifications") {
+      const id = String(url.searchParams.get("id") || "");
+      const list = id ? (await readNotifs()).filter(n => n.id !== id) : [];
+      await writeNotifs(list);
+      return json(200, { ok: true, notifikasi: list });
+    }
+    if (req.method === "DELETE" && url.pathname === "/api/files") {
+      const { abs, rel } = await safeExisting(url.searchParams.get("path") || "");
+      if (!rel) return json(400, { error: "folder data tidak boleh dihapus" });
+      await rm(abs, { recursive: true });
+      return json(200, { ok: true, path: rel });
+    }
+    return json(405, { error: "metode tidak didukung" });
+  } catch (err) {
+    const code = err.code === "ENOENT" ? 404 : (Number(err.code) || 500);
+    return json(code, { error: String(err && err.message || err) });
+  }
+});
+
+await ensureData();
+// Evaluasi RAM adaptif berkala; hanya bekerja bila mode "auto" diaktifkan
+// user. Naik hanya bila guest >85% dan host bebas >2x tambahan; turun bila
+// host bebas <15% (kecuali guest juga >85%: konflik, dipertahankan).
+// Cooldown antar perubahan otomatis: RAM_COOLDOWN_MS (awal 5 menit).
+setInterval(() => {
+  if (ramMode === "auto") evaluateRamAuto().catch(() => {});
+}, RAM_INTERVAL_MS).unref();
+server.listen(port, host, () => {
+  console.log(`AsterOS backend: http://${host}:${port}/  (COOP/COEP, terminal asli, data persisten)`);
+});
