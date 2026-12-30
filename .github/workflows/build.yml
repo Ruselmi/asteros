@@ -6,37 +6,88 @@ on:
 permissions:
   contents: write
 jobs:
+  # Windows HANYA 2 file, tidak membingungkan:
+  #   AsterOS-Portable.exe = satu file, klik langsung jalan (backend+shell
+  #                          tertanam, data di folder AsterOS-data samping EXE)
+  #   AsterOS-Setup.exe    = installer non-portable (pasang ke
+  #                          %LOCALAPPDATA%\Programs\AsterOS, shortcut
+  #                          Start Menu + Desktop, ada uninstaller)
+  # Keduanya EXE AsterOS yang sama; paket opsional tetap unduh dari Releases.
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build backend + installer (EXE)
-        shell: bash
+      - name: Build backend Rust (akan ditanam ke host)
+        shell: pwsh
         run: |
-          (cd backend-rust && cargo build --release)
-          (cd installer && cargo build --release)
-          mkdir -p out
-          cp backend-rust/target/release/asteros-backend.exe out/
-          cp installer/target/release/asteros-installer.exe out/
-      - uses: actions/upload-artifact@v4
-        with: { name: asteros-windows, path: out/ }
-      - if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with: { files: "out/*.exe" }
-  tauri-windows:
-    runs-on: windows-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build host Tauri (WebView2 native)
-        shell: bash
+          cd backend-rust
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build AsterOS-Portable.exe (host Tauri + backend tertanam)
+        shell: pwsh
         run: |
-          cd host-tauri/src-tauri && cargo build --release
-          mkdir -p ../../out && cp target/release/asteros-host.exe ../../out/ || cp target/release/*.exe ../../out/
+          $env:ASTER_BACKEND_EXE = (Resolve-Path backend-rust/target/release/asteros-backend.exe).Path
+          cd host-tauri/src-tauri
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd ../..
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item host-tauri/src-tauri/target/release/asteros-host.exe out/AsterOS-Portable.exe
+          Get-Item out/AsterOS-Portable.exe | Select-Object Name, Length
+      - name: Uji portable jalan (backend tertanam hidup, shell tersaji)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath out/AsterOS-Portable.exe -PassThru
+          try {
+            $ok = $false
+            foreach ($i in 1..60) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $r = Invoke-WebRequest -Uri http://127.0.0.1:8787/api/status -TimeoutSec 2 -UseBasicParsing
+                if ($r.StatusCode -eq 200) { $ok = $true; break }
+              } catch {}
+            }
+            if (-not $ok) { throw "backend tertanam tidak menjawab di 127.0.0.1:8787" }
+            if (-not (Test-Path out/AsterOS-data/runtime/asteros-backend.exe)) { throw "backend tidak terekstrak" }
+            if (-not (Test-Path out/AsterOS-data/runtime/shell/index.html)) { throw "shell tidak terekstrak" }
+            Write-Host "Portable OK: /api/status 200, runtime terekstrak di AsterOS-data"
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Get-Process asteros-backend -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Remove-Item -Recurse -Force out/AsterOS-data -ErrorAction SilentlyContinue
+          }
+      - name: Build AsterOS-Setup.exe (NSIS)
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis).Source }
+          $src = (Resolve-Path out/AsterOS-Portable.exe).Path
+          $icon = (Resolve-Path host-tauri/src-tauri/icons/icon.ico).Path
+          $outFile = Join-Path (Resolve-Path out).Path "AsterOS-Setup.exe"
+          & $makensis "/DSRC_EXE=$src" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" installer/windows/asteros.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem out/*.exe | Select-Object Name, Length
+      - name: Uji setup pasang + copot (diam-diam)
+        shell: pwsh
+        run: |
+          $setup = Start-Process -FilePath out/AsterOS-Setup.exe -ArgumentList "/S" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "setup keluar $($setup.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\AsterOS"
+          foreach ($f in @("$dir\AsterOS.exe", "$dir\Uninstall.exe", "$dir\asteros-installed.txt",
+                           "$env:USERPROFILE\Desktop\AsterOS.lnk",
+                           "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\AsterOS\AsterOS.lnk")) {
+            if (-not (Test-Path $f)) { throw "tidak terpasang: $f" }
+          }
+          Write-Host "Setup OK: program + shortcut Desktop/Start Menu + uninstaller ada"
+          $un = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList "/S" -Wait -PassThru
+          Start-Sleep -Seconds 2
+          if (Test-Path "$dir\AsterOS.exe") { throw "uninstall gagal menghapus AsterOS.exe" }
+          Write-Host "Uninstall OK"
       - uses: actions/upload-artifact@v4
-        with: { name: asteros-tauri-windows, path: out/ }
+        with: { name: asteros-windows, path: "out/*.exe" }
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with: { files: "out/*.exe" }

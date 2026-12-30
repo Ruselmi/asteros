@@ -12,7 +12,135 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Deserialize;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl};
+
+// Satu file EXE untuk Windows: backend Rust + shell + sidecar Node tertanam
+// di host ini. Saat jalan, host mengekstraknya ke folder data lalu
+// menjalankan backend otomatis — pengguna tidak perlu menjalankan
+// backend.exe / installer.exe terpisah. Paket opsional (Linux, Tinydroid,
+// ArtCraft, Chromium, Servo) tetap diunduh dari GitHub Releases saat dipilih.
+const BACKEND_EMBEDDED: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/backend-embedded.bin"));
+const SHELL_HTML: &str = include_str!("../../../shell/index.html");
+const SERVER_MJS: &str = include_str!("../../../backend/server.mjs");
+const MONITOR_MJS: &str = include_str!("../../../backend/monitor-live.mjs");
+static BACKEND_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+
+fn app_home() -> PathBuf {
+    if let Ok(h) = std::env::var("ASTER_HOME") {
+        return PathBuf::from(h);
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    // Terpasang via AsterOS-Setup.exe (ada penanda): data di AppData,
+    // folder program bersih. Portable (tanpa penanda): data di samping EXE.
+    if exe_dir.join("asteros-installed.txt").exists() {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local).join("AsterOS");
+        }
+    }
+    let portable = exe_dir.join("AsterOS-data");
+    if std::fs::create_dir_all(&portable).is_ok() {
+        // Pastikan benar-benar bisa ditulis (mis. EXE di Program Files).
+        let probe = portable.join(".tulis-uji");
+        if std::fs::write(&probe, b"ok").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return portable;
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local).join("AsterOS");
+    }
+    portable
+}
+
+fn write_if_changed(path: &PathBuf, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::read(path).map(|b| b == bytes).unwrap_or(false) {
+        return;
+    }
+    if let Ok(mut f) = std::fs::File::create(path) {
+        let _ = f.write_all(bytes);
+    }
+}
+
+fn backend_responding() -> bool {
+    use std::net::TcpStream;
+    use std::time::Duration;
+    let addr = "127.0.0.1:8787".parse().unwrap();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
+}
+
+/// Ekstrak runtime tertanam + jalankan backend. Dilewati bila
+/// ASTER_SHELL_URL diset (mode pengembangan, backend dijalankan manual)
+/// atau backend AsterOS sudah jalan di 127.0.0.1:8787.
+fn start_embedded_backend() {
+    if std::env::var("ASTER_SHELL_URL").is_ok() || BACKEND_EMBEDDED.is_empty() {
+        return;
+    }
+    let home = app_home();
+    let runtime = home.join("runtime");
+    let backend_name = if cfg!(windows) {
+        "asteros-backend.exe"
+    } else {
+        "asteros-backend"
+    };
+    let backend_exe = runtime.join(backend_name);
+    write_if_changed(&runtime.join("shell/index.html"), SHELL_HTML.as_bytes());
+    write_if_changed(&runtime.join("backend/server.mjs"), SERVER_MJS.as_bytes());
+    write_if_changed(
+        &runtime.join("backend/monitor-live.mjs"),
+        MONITOR_MJS.as_bytes(),
+    );
+    write_if_changed(&backend_exe, BACKEND_EMBEDDED);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            &backend_exe,
+            std::fs::Permissions::from_mode(0o755),
+        );
+    }
+    if backend_responding() {
+        return;
+    }
+    let mut cmd = Command::new(&backend_exe);
+    cmd.env("ASTER_ROOT", &runtime)
+        .env("ASTER_DATA", home.join("data"))
+        .env("PORT", "8787")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if let Ok(child) = cmd.spawn() {
+        *BACKEND_CHILD.lock().unwrap() = Some(child);
+        for _ in 0..100 {
+            if backend_responding() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+fn stop_embedded_backend() {
+    if let Some(mut child) = BACKEND_CHILD.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
 
 const SHELL_URL: &str = "http://127.0.0.1:8787/";
 
@@ -177,6 +305,7 @@ async fn aster_native_close(app: AppHandle, payload: Payload) -> Result<(), Stri
 }
 
 fn main() {
+    start_embedded_backend();
     let shell_url: url::Url = std::env::var("ASTER_SHELL_URL")
         .unwrap_or_else(|_| SHELL_URL.into())
         .parse()
@@ -214,6 +343,11 @@ fn main() {
             )?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("gagal menjalankan AsterOS host");
+        .build(tauri::generate_context!())
+        .expect("gagal membangun AsterOS host")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                stop_embedded_backend();
+            }
+        });
 }

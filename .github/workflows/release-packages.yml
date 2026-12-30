@@ -3,9 +3,11 @@ name: Rilis paket AsterOS
 # Siap pakai begitu repo Ruselmi/asteros dibuat Rayhan. Paket tinydroid/servo/
 # chromium hanya ikut bila foldernya ada di repo (lihat catatan lisensi di
 # installer/INSTALLER.md — tinydroid PolyForm Noncommercial).
+# Manual saja: paket besar (linux/tinydroid/artcraft/chromium/servo) dibangun
+# dari folder lokal lengkap yang tidak ada di repo; paket v0.1.0 di Releases
+# tetap yang berlaku. Tag baru hanya membangun EXE/APK/Linux (build.yml).
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
