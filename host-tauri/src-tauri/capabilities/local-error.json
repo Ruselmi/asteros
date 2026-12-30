@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Halaman loading/error lokal tertanam boleh memanggil aster_restart_backend (tombol Coba lagi). Tanpa remote: hanya berlaku untuk konten lokal, bukan shell dari backend.",
+  "identifier": "local-error",
+  "permissions": [
+    "core:default",
+    "allow-aster-restart-backend"
+  ],
+  "webviews": [
+    "shell"
+  ],
+  "windows": [
+    "main"
+  ]
+}

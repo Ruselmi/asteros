@@ -759,6 +759,97 @@ body.reduce-motion .rambar i{transition:none!important}
   background:rgba(255,255,255,.08);color:var(--text);font:inherit;font-size:14px}
 .osinput:focus{outline:2px solid var(--accent);outline-offset:1px}
 @media (max-width:700px){.osinput{max-width:140px}}
+
+/* ===== Download manager + F-Droid toko + Terinstall + Update OS + banner backend ===== */
+#mbDownload{position:relative;min-height:36px;min-width:36px;justify-content:center}
+#mbDownload .dlbadge{position:absolute;top:1px;right:0;min-width:17px;height:17px;padding:0 4px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-size:10.5px;font-weight:800;display:none;place-items:center;line-height:17px}
+#mbDownload.has .dlbadge{display:grid}
+#mbDownload.busy svg{animation:dlbob 1.1s ease-in-out infinite}
+@keyframes dlbob{0%,100%{transform:translateY(0)}50%{transform:translateY(2.5px)}}
+#dlPanel{position:fixed;right:12px;bottom:88px;width:min(400px,calc(100vw - 24px));max-height:min(70vh,560px);overflow:auto;background:var(--glass2);backdrop-filter:blur(26px) saturate(1.7);border:1px solid var(--line);border-radius:22px;padding:16px;z-index:10001;display:none;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+#dlPanel.open{display:block}
+#dlPanel h3{font-size:16px;display:flex;align-items:center;gap:8px}
+#dlPanel h3 svg{width:20px;height:20px;color:var(--accent)}
+#dlPanel .dlsub{color:var(--muted);font-size:12.5px;margin:4px 0 12px}
+.dljob{border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:10px;background:rgba(255,255,255,.04)}
+.dljob .dlhead{display:flex;gap:10px;align-items:flex-start}
+.dljob .dlname{flex:1;min-width:0;font-weight:700;font-size:14px;word-break:break-word}
+.dljob .dlname small{display:block;color:var(--muted);font-weight:400;font-size:12px;margin-top:1px}
+.dlstatus{flex:none;font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.dlstatus.aktif{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 55%,transparent)}
+.dlstatus.selesai{color:#7BD88F;border-color:rgba(123,216,143,.55)}
+.dlstatus.gagal{color:#fca5a5;border-color:rgba(248,113,113,.55)}
+.dlbar{height:10px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;margin:10px 0 7px;position:relative}
+.dlbar i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .55s cubic-bezier(.22,1,.36,1);position:relative;overflow:hidden}
+.dlbar i::after{content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 25%,rgba(255,255,255,.55) 50%,transparent 75%);background-size:200% 100%;animation:dlshimmer 1.15s linear infinite}
+.dlbar.indet i{width:38%!important;animation:dlindet 1.3s ease-in-out infinite}
+@keyframes dlshimmer{from{background-position:180% 0}to{background-position:-80% 0}}
+@keyframes dlindet{0%{margin-left:-38%}100%{margin-left:100%}}
+.dlbar.selesai i{background:linear-gradient(90deg,#4ade80,#7BD88F)}
+.dlbar.selesai i::after,.dlbar.gagal i::after{animation:none}
+.dlbar.gagal i{background:linear-gradient(90deg,#f87171,#fca5a5)}
+.dlmeta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--muted);font-size:12.5px}
+.dlmeta b{color:var(--text)}
+.dlerr{color:#fca5a5;font-size:12.5px;margin-top:6px;word-break:break-word}
+.dlactions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.dlactions button{min-height:36px;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.07);color:var(--text);font:inherit;font-size:13px;font-weight:650;cursor:pointer}
+.dlactions button:hover{background:color-mix(in srgb,var(--accent) 18%,transparent)}
+.dlactions button.danger{color:#fca5a5;border-color:rgba(248,113,113,.5)}
+.dlinline{margin-top:10px}
+.dlinline:empty{display:none}
+.dlempty{color:var(--muted);font-size:13.5px;padding:8px 2px}
+body.reduce-motion .dlbar i{transition:none!important}
+body.reduce-motion .dlbar i::after,body.reduce-motion .dlbar.indet i,body.reduce-motion #mbDownload.busy svg{animation:none!important}
+@media (prefers-reduced-motion:reduce){.dlbar i{transition:none}.dlbar i::after,.dlbar.indet i,#mbDownload.busy svg{animation:none}}
+body.perf-lite #dlPanel{backdrop-filter:none}
+/* F-Droid toko */
+.fdgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.fdcard{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-height:150px;padding:14px;border-radius:18px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.fdcard:hover{background:color-mix(in srgb,var(--accent) 13%,transparent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.fdico{width:52px;height:52px;border-radius:14px;object-fit:cover;background:rgba(255,255,255,.08);flex:none}
+.fdico.fallback{display:grid;place-items:center;font-size:22px;font-weight:800;color:var(--accent);background:color-mix(in srgb,var(--accent) 20%,transparent)}
+.fdcard b{font-size:14.5px;line-height:1.25}
+.fdcard small{color:var(--muted);font-size:12px;line-height:1.4}
+.fdcard .fdmeta{margin-top:auto;color:var(--accent);font-size:12px;font-weight:700}
+.fddetail .fdhead{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.fddetail .fdico.big{width:84px;height:84px;border-radius:20px;font-size:36px}
+.fddetail h4{font-size:20px}
+.fddetail .fdpkg{color:var(--muted);font-size:12.5px;word-break:break-all}
+.fdback{min-height:36px;margin-bottom:12px}
+@media (max-width:700px){.fdgrid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}.fdcard{min-height:140px;padding:12px}}
+/* Terinstall di launcher */
+#installedBox h3{font-size:15px;margin:16px 0 4px}
+#installedBox .sub{margin-bottom:10px}
+#installedBox .app{position:relative;min-height:76px}
+#installedBox .app .glyph img{width:40px;height:40px;border-radius:11px;object-fit:cover;display:block;margin:0 auto}
+#installedBox .app small{display:block;color:var(--muted);font-size:10.5px;margin-top:2px;text-transform:capitalize}
+/* badge update */
+.updbadge{position:absolute;top:5px;right:5px;width:10px;height:10px;border-radius:50%;background:#f87171;border:2px solid var(--surface2);z-index:3;pointer-events:none}
+.dockitem .updbadge{top:2px;right:4px}
+#launcherApps .app{position:relative}
+.setcat{position:relative}
+.setcat .updbadge{top:12px;right:34px}
+/* banner backend */
+#backendBanner{position:fixed;top:48px;left:50%;transform:translateX(-50%);z-index:10002;display:none;align-items:center;gap:12px;max-width:calc(100vw - 20px);padding:10px 14px;border-radius:16px;background:rgba(69,26,26,.94);border:1px solid rgba(248,113,113,.6);color:#fecaca;font-size:13.5px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
+#backendBanner.show{display:flex}
+#backendBanner svg{width:20px;height:20px;flex:none}
+#backendBanner button{min-height:36px;padding:7px 14px;border-radius:999px;border:1px solid rgba(254,202,202,.55);background:rgba(255,255,255,.1);color:#fff;font:inherit;font-weight:700;cursor:pointer;flex:none}
+@media (max-width:700px){#backendBanner{top:52px;font-size:12.5px}#dlPanel{right:8px;left:8px;width:auto;bottom:82px}}
+.glyph img.appico,.dockico img.appico{width:34px;height:34px;border-radius:9px;object-fit:cover;display:block;margin:0 auto}
+.dockico img.appico{width:36px;height:36px}
+.dicon .glyph img.appico{width:40px;height:40px}
+.realappcard{border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);background:color-mix(in srgb,var(--accent) 10%,transparent);border-radius:16px;padding:13px;margin-bottom:14px;font-size:13.5px}
+.realappcard .btnrow{margin-top:10px}
+#realAppStatus{border:1px solid rgba(245,158,11,.55);background:rgba(245,158,11,.12);border-radius:16px;padding:13px;margin-bottom:12px;font-size:13.5px}
+#realAppStatus.ok{border-color:rgba(123,216,143,.55);background:rgba(123,216,143,.1)}
+#realAppStatus .alasan{color:var(--muted);word-break:break-word;margin-top:4px}
+/* update OS */
+.updasset{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:10px;background:rgba(255,255,255,.04);flex-wrap:wrap}
+.updasset .grow{flex:1;min-width:180px}
+.updasset small{color:var(--muted);display:block;font-size:12px;word-break:break-all}
+.updmatch{font-size:11.5px;font-weight:800;color:#7BD88F;border:1px solid rgba(123,216,143,.55);padding:3px 9px;border-radius:999px}
+.updnotes{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:13.5px;line-height:1.6}
+
 </style>
 </head>
 <body class="m3e">
@@ -1046,53 +1137,207 @@ async function queueListHtml(){
 function fdroidBody(){
   const d=document.createElement("div");d.className="body";
   d.innerHTML=`<h3>F-Droid</h3>
-  <p style="color:var(--muted);margin:4px 0 12px">Unduhan APK asli dari f-droid.org (versi dicek lewat API F-Droid), tersimpan di Berkas/APK dan masuk antrean install. Pasang & jalankan dari jendela Android (Tinydroid).</p>
-  <input class="searchbox" id="fdQ" placeholder="Cari aplikasi atau ketik packageId, mis. org.schabi.newpipe">
-  <div id="fdList"></div><h4 style="margin:14px 0 8px">Antrean install</h4><div id="fdQueue">Memuat…</div>`;
-  const list=d.querySelector("#fdList"),queue=d.querySelector("#fdQueue");
-  const refreshQueue=async()=>{queue.innerHTML=await queueListHtml()};
-  async function download(id,btn){
-    btn.disabled=true;btn.textContent="Mengunduh APK asli…";
-    const r=await asterApiFull("/api/android/fdroid",{method:"POST",timeout:300000,body:{packageId:id}});
-    if(r.ok)toast(r.data.nama+" terunduh ("+fmtSize(r.data.ukuran)+") dan antre");
-    else toast("Gagal unduh: "+r.error);
-    btn.disabled=false;btn.textContent="Unduh APK";
-    refreshQueue();
+  <div class="realappcard"><b>F-Droid asli jalan di Tinydroid.</b>
+    Ikon F-Droid di launcher/dock membuka aplikasi F-Droid resmi (org.fdroid.fdroid) di jendela Android/Tinydroid — diunduh, dipasang, dan dijalankan lewat backend. Bila Tinydroid menolak di perangkat ini, alasan aslinya ditampilkan, bukan diklaim jalan.
+    <div class="btnrow"><button class="btn" id="fdReal">Buka F-Droid asli di Tinydroid</button></div>
+    <div class="dlinline" id="fdRealInline"></div></div>
+  <h4 style="margin:4px 0 6px">Katalog cepat (fallback)</h4>
+  <p style="color:var(--muted);margin:4px 0 12px">Katalog cepat (fallback) — F-Droid asli jalan di Tinydroid. Di sini APK asli dari f-droid.org diunduh lewat download manager (progres hidup, bisa dibatalkan/dilanjutkan), lalu masuk aplikasi Terinstall dan antrean install Tinydroid.</p>
+  <div class="tabs" role="tablist">
+    <button data-fdtab="jelajah" class="on" role="tab">Jelajah</button>
+    <button data-fdtab="terinstall" role="tab">Terinstall</button>
+    <button data-fdtab="unduhan" role="tab">Unduhan</button>
+  </div>
+  <div id="fdJelajah">
+    <input class="searchbox" id="fdQ" placeholder="Cari aplikasi atau ketik packageId, mis. org.schabi.newpipe" autocomplete="off">
+    <div id="fdMain"></div>
+  </div>
+  <div id="fdTerinstall" style="display:none"><div id="fdInstList"><p style="color:var(--muted)">Memuat…</p></div>
+    <h4 style="margin:14px 0 8px">Antrean install Tinydroid</h4><div id="fdQueue">Memuat…</div></div>
+  <div id="fdUnduhan" style="display:none"><div id="fdDlList"></div></div>`;
+  const main=d.querySelector("#fdMain");
+  d.querySelector("#fdReal").onclick=()=>window.__asterLaunchReal&&window.__asterLaunchReal("fdroid");
+  if(window.asterDownloadWatch)window.asterDownloadWatch(d.querySelector("#fdRealInline"),
+    jobs=>window.__asterDlMatch(jobs,j=>j.packageId==="org.fdroid.fdroid"),null);
+  const infoCache=new Map();
+  const fdIcon=(id,info,big,nama)=>{
+    const src=(info&&info.ikon)||("https://f-droid.org/repo/"+id+"/en-US/icon.png");
+    return `<img class="fdico${big?" big":""}" alt="" loading="lazy" referrerpolicy="no-referrer"
+      src="${esc(src)}" data-fdletter="${esc(((nama||id)||"?").charAt(0).toUpperCase())}"
+      data-fdfb="fdico${big?" big":""} fallback"
+      onerror="var sp=document.createElement('span');sp.className=this.dataset.fdfb;sp.textContent=this.dataset.fdletter;this.replaceWith(sp)">`;
+  };
+  async function fdInfo(id){
+    if(infoCache.has(id))return infoCache.get(id);
+    const r=await asterApiFull("/api/android/fdroid/info?packageId="+encodeURIComponent(id),
+      {timeout:20000});
+    const info=r.ok?r.data:null;
+    infoCache.set(id,info);
+    return info;
   }
-  function render(q){
-    list.innerHTML="";
-    FDROID_APPS.filter(a=>(a[0]+" "+a[1]).toLowerCase().includes(q)).forEach(([n,id,desc])=>{
-      const row=document.createElement("div");row.className="listrow";
-      row.innerHTML=`<div class="grow"><b>${n}</b><br><small>${desc} · ${id}</small></div>`;
-      const b=document.createElement("button");b.className="btn";b.textContent="Unduh APK";
-      b.onclick=()=>download(id,b);row.appendChild(b);list.appendChild(row);
-    });
-    if(/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(q)){
-      const row=document.createElement("div");row.className="listrow";
-      row.innerHTML=`<div class="grow"><b>${esc(q)}</b><br><small>packageId langsung dari F-Droid</small></div>`;
-      const b=document.createElement("button");b.className="btn";b.textContent="Unduh APK";
-      b.onclick=()=>download(q,b);row.appendChild(b);list.appendChild(row);
+  function metaText(info){
+    if(!info)return"memuat versi & ukuran…";
+    const parts=[];
+    if(info.versi)parts.push("v"+info.versi);
+    if(info.ukuran)parts.push(fmtSize(info.ukuran));
+    return parts.length?parts.join(" · "):"versi tidak diketahui";
+  }
+  function renderGrid(q){
+    const items=FDROID_APPS.filter(a=>
+      (a[0]+" "+a[1]+" "+a[2]).toLowerCase().includes(q));
+    const direct=/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(q)
+      &&!FDROID_APPS.some(a=>a[1]===q);
+    if(!items.length&&!direct){
+      main.innerHTML='<p style="color:var(--muted)">Tidak ada di daftar; ketik packageId lengkap untuk membuka detail dan install langsung.</p>';
+      return;
     }
-    if(!list.children.length)list.innerHTML='<p style="color:var(--muted)">Tidak ada di daftar; ketik packageId lengkap untuk unduh langsung.</p>';
+    main.innerHTML='<div class="fdgrid"></div>';
+    const grid=main.querySelector(".fdgrid");
+    const addCard=(nama,id,desc)=>{
+      const card=document.createElement("button");
+      card.className="fdcard";card.dataset.pkg=id;
+      card.innerHTML=`${fdIcon(id,infoCache.get(id),false,nama)}
+        <b>${esc(nama)}</b><small>${esc(desc)}</small>
+        <span class="fdmeta">${esc(metaText(infoCache.get(id)))}</span>`;
+      card.onclick=()=>renderDetail(nama,id,desc);
+      grid.appendChild(card);
+      if(!infoCache.has(id))fdInfo(id).then(info=>{
+        if(!document.contains(card))return;
+        const meta=card.querySelector(".fdmeta");
+        if(meta)meta.textContent=metaText(info);
+        if(info&&info.ikon){
+          const img=card.querySelector("img.fdico");
+          if(img&&img.src!==info.ikon)img.src=info.ikon;
+        }
+      });
+    };
+    items.forEach(([n,id,desc])=>addCard(n,id,desc));
+    if(direct)addCard(q,q,"packageId langsung dari F-Droid");
   }
-  render("");refreshQueue();
-  d.querySelector("#fdQ").addEventListener("input",e=>render(e.target.value.trim().toLowerCase()));
+  async function renderDetail(nama,id,desc){
+    main.innerHTML=`<div class="fddetail">
+      <button class="btn ghost fdback" id="fdBack">‹ Kembali ke Jelajah</button>
+      <div class="fdhead"><span id="fdDetailIco">${fdIcon(id,infoCache.get(id),true,nama)}</span>
+        <div><h4>${esc(nama)}</h4><p class="fdpkg">${esc(id)}</p>
+        <p style="color:var(--muted);font-size:13.5px">${esc(desc||"")}</p>
+        <p id="fdDetailMeta" style="font-weight:700;margin-top:4px">${esc(metaText(infoCache.get(id)))}</p></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">
+        <button class="btn" id="fdInstall">Install</button>
+        <button class="btn ghost" id="fdAndroid">Buka Android (Tinydroid)</button>
+      </div>
+      <div class="dlinline" id="fdInline"></div>
+      <p style="color:var(--muted);font-size:12.5px;margin-top:12px">Unduhan berjalan di download manager global — tetap lanjut walau jendela ini ditutup. Selesai unduh, aplikasi muncul di tab Terinstall dan launcher.</p>
+    </div>`;
+    main.querySelector("#fdBack").onclick=()=>{
+      renderGrid(d.querySelector("#fdQ").value.trim().toLowerCase())};
+    main.querySelector("#fdAndroid").onclick=()=>openApp("android");
+    const btn=main.querySelector("#fdInstall"),inline=main.querySelector("#fdInline");
+    const installed=(window.__asterInstalled?window.__asterInstalled():[])
+      .some(a=>a.packageId===id);
+    if(installed){btn.textContent="Terinstall — install ulang"}
+    if(window.asterDownloadWatch)
+      window.asterDownloadWatch(inline,
+        jobs=>window.__asterDlMatch(jobs,j=>j.packageId===id),
+        (job,kind)=>{
+          btn.disabled=false;
+          btn.textContent=kind==="selesai"?"Terinstall — install ulang":"Install";
+          refreshInstalled();
+        });
+    btn.onclick=async()=>{
+      btn.disabled=true;btn.textContent="Mengunduh…";
+      const job=await window.asterDownload("fdroid",id,{nama});
+      if(!job){btn.disabled=false;btn.textContent="Install"}
+    };
+    const info=await fdInfo(id);
+    if(!document.contains(main))return;
+    const meta=main.querySelector("#fdDetailMeta");
+    if(meta)meta.textContent=info?metaText(info)
+      :"Info versi/ukuran belum bisa dimuat (backend/F-Droid tidak menjawab) — Install tetap mencoba unduh asli.";
+    if(info&&info.ikon){
+      const holder=main.querySelector("#fdDetailIco");
+      if(holder)holder.innerHTML=fdIcon(id,info,true,nama);
+    }
+  }
+  async function refreshInstalled(){
+    const box=d.querySelector("#fdInstList");
+    const apps=window.__asterLoadInstalled?await window.__asterLoadInstalled():[];
+    const android=(apps||[]).filter(a=>a.jenis==="android");
+    if(!document.contains(box))return;
+    if(!android.length){
+      box.innerHTML='<p style="color:var(--muted)">Belum ada aplikasi Android terinstall. Install dari tab Jelajah.</p>';
+    }else{
+      box.innerHTML="";
+      android.forEach(a=>{
+        const row=document.createElement("div");row.className="listrow";
+        row.innerHTML=`<span style="flex:none;width:44px;height:44px;display:grid;place-items:center">${window.__asterInstGlyph?window.__asterInstGlyph(a):""}</span>
+          <div class="grow"><b>${esc(a.nama||a.packageId||"")}</b><br>
+          <small>${esc(a.packageId||"")}${a.versi?" · v"+esc(a.versi):""}${a.ukuran?" · "+fmtSize(a.ukuran):""}${a.status?" · "+esc(a.status):""}</small></div>`;
+        const open=document.createElement("button");
+        open.className="btn";open.textContent="Buka";
+        open.onclick=()=>window.__asterOpenInstalled(a);
+        const del=document.createElement("button");
+        del.className="btn danger";del.textContent="Hapus";
+        del.onclick=async()=>{await window.__asterDeleteInstalled(a);refreshInstalled()};
+        row.appendChild(open);row.appendChild(del);box.appendChild(row);
+      });
+    }
+    queueListHtml().then(h=>{
+      const q=d.querySelector("#fdQueue");if(q)q.innerHTML=h});
+  }
+  d.querySelectorAll("[data-fdtab]").forEach(b=>{
+    b.onclick=()=>{
+      d.querySelectorAll("[data-fdtab]").forEach(x=>x.classList.toggle("on",x===b));
+      d.querySelector("#fdJelajah").style.display=b.dataset.fdtab==="jelajah"?"":"none";
+      d.querySelector("#fdTerinstall").style.display=b.dataset.fdtab==="terinstall"?"":"none";
+      d.querySelector("#fdUnduhan").style.display=b.dataset.fdtab==="unduhan"?"":"none";
+      if(b.dataset.fdtab==="terinstall")refreshInstalled();
+      if(b.dataset.fdtab==="unduhan"&&window.asterDownloadWatch){
+        const box=d.querySelector("#fdDlList");
+        box.innerHTML=window.__asterDlListHtml();
+        /* render ulang daftar tiap polling */
+        const tick=()=>{if(document.contains(box)&&
+          d.querySelector("#fdUnduhan").style.display!=="none"){
+            const html=window.__asterDlListHtml();
+            if(box.innerHTML!==html)box.innerHTML=html;
+            setTimeout(tick,700)}};
+        tick();
+      }
+    };
+  });
+  document.addEventListener("aster-download-selesai",()=>{
+    if(document.contains(d))refreshInstalled()});
+  renderGrid("");
+  d.querySelector("#fdQ").addEventListener("input",
+    e=>renderGrid(e.target.value.trim().toLowerCase()));
   return d;
 }
 function auroraBody(){
   const d=document.createElement("div");d.className="body";
   d.innerHTML=`<h3>Aurora Store</h3>
+  <div class="realappcard"><b>Aurora Store asli jalan di Tinydroid.</b>
+    Ikon Aurora di launcher/dock membuka aplikasi Aurora resmi (com.aurora.store) di jendela Android/Tinydroid; katalog Play asli ada di dalam aplikasi itu. Bila Tinydroid menolak, alasan aslinya ditampilkan.
+    <div class="btnrow"><button class="btn" id="auReal">Buka Aurora asli di Tinydroid</button></div>
+    <div class="dlinline" id="auRealInline"></div></div>
   <div class="honest"><b>Belum bisa katalog Play asli.</b> Katalog Play butuh token dispenser anonim + API Google Play yang belum terintegrasi, jadi kami tidak pura-pura menampilkan katalog. Yang asli: unduh APK Aurora Store sendiri dari F-Droid di bawah, pasang lewat Tinydroid, lalu Aurora jalan di dalam Android dan mengurus katalog Play dari sana. Yang sudah asli: antrean APK di bawah, sideload lewat jendela Android, dan unduhan asli dari F-Droid.</div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
     <button class="btn" id="auDownload">Unduh Aurora Store asli (F-Droid)</button>
     <button class="btn ghost" id="auAndroid">Sideload APK (Android)</button>
     <button class="btn ghost" id="auFdroid">Buka F-Droid</button></div>
-  <h4 style="margin-bottom:8px">Antrean install asli</h4><div id="auQueue">Memuat…</div>`;
-  d.querySelector("#auDownload").onclick=async e=>{const b=e.target;b.disabled=true;b.textContent="Mengunduh APK asli…";
-    const r=await asterApiFull("/api/android/fdroid",{method:"POST",timeout:300000,body:{packageId:"com.aurora.store"}});
-    toast(r.ok?"Aurora Store terunduh ("+fmtSize(r.data.ukuran)+"), antre — pasang dari jendela Android":"Gagal unduh: "+r.error);
-    b.disabled=false;b.textContent="Unduh Aurora Store asli (F-Droid)";
-    queueListHtml().then(h=>d.querySelector("#auQueue").innerHTML=h)};
+  <div class="dlinline" id="auInline"></div>
+  <h4 style="margin:14px 0 8px">Antrean install asli</h4><div id="auQueue">Memuat…</div>`;
+  d.querySelector("#auReal").onclick=()=>window.__asterLaunchReal&&window.__asterLaunchReal("aurora");
+  if(window.asterDownloadWatch)window.asterDownloadWatch(d.querySelector("#auRealInline"),
+    jobs=>window.__asterDlMatch(jobs,j=>j.packageId==="com.aurora.store"),null);
+  const auBtn=d.querySelector("#auDownload");
+  if(window.asterDownloadWatch)window.asterDownloadWatch(d.querySelector("#auInline"),
+    jobs=>window.__asterDlMatch(jobs,j=>j.packageId==="com.aurora.store"),
+    (job,kind)=>{auBtn.disabled=false;
+      auBtn.textContent=kind==="selesai"?"Aurora Store terunduh — unduh ulang":"Unduh Aurora Store asli (F-Droid)";
+      queueListHtml().then(h=>{const q=d.querySelector("#auQueue");if(q)q.innerHTML=h})});
+  auBtn.onclick=async()=>{auBtn.disabled=true;auBtn.textContent="Mengunduh Aurora Store…";
+    const job=await window.asterDownload("fdroid","com.aurora.store",{nama:"Aurora Store"});
+    if(!job){auBtn.disabled=false;auBtn.textContent="Unduh Aurora Store asli (F-Droid)";
+      queueListHtml().then(h=>d.querySelector("#auQueue").innerHTML=h)}};
   d.querySelector("#auAndroid").onclick=()=>openApp("android");
   d.querySelector("#auFdroid").onclick=()=>openApp("fdroid");
   queueListHtml().then(h=>d.querySelector("#auQueue").innerHTML=h);
@@ -1101,18 +1346,31 @@ function auroraBody(){
 function microgBody(){
   const d=document.createElement("div");d.className="body";
   d.innerHTML=`<h3>microG</h3>
+  <div class="realappcard"><b>microG asli jalan di Tinydroid.</b>
+    Ikon microG di launcher/dock membuka aplikasi microG resmi (com.google.android.gms) di jendela Android/Tinydroid. Bila Tinydroid menolak, alasan aslinya ditampilkan.
+    <div class="btnrow"><button class="btn" id="mgReal">Buka microG asli di Tinydroid</button></div>
+    <div class="dlinline" id="mgRealInline"></div></div>
   <div class="honest"><b>Belum terpasang.</b> microG adalah pengganti Play Services yang harus jalan di dalam subsistem Android; microG belum dipasang di dalam Tinydroid, jadi push/lokasi/login Google belum aktif. Status di bawah dibaca asli dari backend.</div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
     <button class="btn" id="mgDownload">Siapkan APK microG asli</button>
     <button class="btn ghost" id="mgAndroid">Pasang lewat Android</button></div>
+  <div class="dlinline" id="mgInline"></div>
   <div id="mgStat"><p style="color:var(--muted)">Memuat status…</p></div>
   <h4 style="margin:14px 0 8px">Antrean APK</h4><div id="mgQueue">Memuat…</div>`;
   d.querySelector("#mgAndroid").onclick=()=>openApp("android");
-  d.querySelector("#mgDownload").onclick=async e=>{const b=e.target;b.disabled=true;b.textContent="Mengunduh APK microG…";
-    const r=await asterApiFull("/api/android/microg",{method:"POST",timeout:300000,body:{}});
-    toast(r.ok?"APK microG siap di antrean: "+r.data.berkas.map(x=>x.nama).join(", "):"Gagal: "+r.error);
-    b.disabled=false;b.textContent="Siapkan APK microG asli";
-    queueListHtml().then(h=>d.querySelector("#mgQueue").innerHTML=h)};
+  d.querySelector("#mgReal").onclick=()=>window.__asterLaunchReal&&window.__asterLaunchReal("microg");
+  if(window.asterDownloadWatch)window.asterDownloadWatch(d.querySelector("#mgRealInline"),
+    jobs=>window.__asterDlMatch(jobs,j=>j.jenis==="microg"||j.packageId==="com.google.android.gms"),null);
+  const mgBtn=d.querySelector("#mgDownload");
+  if(window.asterDownloadWatch)window.asterDownloadWatch(d.querySelector("#mgInline"),
+    jobs=>window.__asterDlMatch(jobs,j=>j.jenis==="microg"||j.packageId==="com.google.android.gms"),
+    (job,kind)=>{mgBtn.disabled=false;
+      mgBtn.textContent=kind==="selesai"?"APK microG siap — siapkan ulang":"Siapkan APK microG asli";
+      queueListHtml().then(h=>{const q=d.querySelector("#mgQueue");if(q)q.innerHTML=h})});
+  mgBtn.onclick=async()=>{mgBtn.disabled=true;mgBtn.textContent="Mengunduh APK microG…";
+    const job=await window.asterDownload("microg","com.google.android.gms",{nama:"microG"});
+    if(!job){mgBtn.disabled=false;mgBtn.textContent="Siapkan APK microG asli";
+      queueListHtml().then(h=>d.querySelector("#mgQueue").innerHTML=h)}};
   asterApiFull("/api/android").then(r=>{
     d.querySelector("#mgStat").innerHTML=r.ok?
       `<dl class="kv"><dt>Tinydroid</dt><dd>${r.data.tinydroid.berjalan?"berjalan":r.data.tinydroid.terdeteksi?"terdeteksi, belum jalan":"tidak ditemukan"} · API ${r.data.tinydroid.api}</dd>
@@ -1337,9 +1595,9 @@ const apps={
   android:{name:"Android · Tinydroid",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#EFB8C8" stroke-width="2" stroke-linecap="round"><rect x="5" y="8" width="14" height="10" rx="3"/><path d="M8 8l-2-3M16 8l2-3M9 13h.01M15 13h.01M9 21v-3M15 21v-3"/></svg>',w:400,h:620,body:androidBody},
   docs:{name:"Dokumen",glyph:'<svg viewBox="0 0 24 24"><path d="M6 1.8h8.2L19 6.6V22a1.6 1.6 0 0 1-1.6 1.6H6A1.6 1.6 0 0 1 4.4 22V3.4A1.6 1.6 0 0 1 6 1.8z" fill="#185ABD"/><path d="M14 1.8v5h5" fill="#7FB0E8"/><path d="M7.6 10.4h8.8M7.6 13.6h8.8M7.6 16.8h5.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>',w:980,h:700,body:docsBody},
   store:{name:"Toko Aplikasi",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round"><path d="M4 7h16l-1.5 12h-13z"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></svg>',w:560,h:520,body:storeBody},
-  aurora:{name:"Aurora Store",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg>',w:560,h:540,body:auroraBody},
-  fdroid:{name:"F-Droid",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#D0BCFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9M12 7v5l3 3"/></svg>',w:560,h:540,body:fdroidBody},
-  microg:{name:"microG",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/></svg>',w:560,h:540,body:microgBody},
+  aurora:{name:"Aurora Store",glyph:'<img class="appico" data-appico="aurora" alt="" referrerpolicy="no-referrer" src="https://f-droid.org/repo/com.aurora.store/en-US/icon.png">',w:560,h:540,body:auroraBody},
+  fdroid:{name:"F-Droid",glyph:'<img class="appico" data-appico="fdroid" alt="" referrerpolicy="no-referrer" src="https://f-droid.org/repo/org.fdroid.fdroid/en-US/icon.png">',w:560,h:540,body:fdroidBody},
+  microg:{name:"microG",glyph:'<img class="appico" data-appico="microg" alt="" referrerpolicy="no-referrer" src="https://f-droid.org/repo/com.google.android.gms/en-US/icon.png">',w:560,h:540,body:microgBody},
   browser:{name:"Browser (Servo)",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>',w:760,h:560,body:browserBody},
   calc:{name:"Kalkulator",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01"/></svg>',w:340,h:520,body:calcBody},
   camera:{name:"Kamera",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#f472b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',w:560,h:520,body:cameraBody},
@@ -3848,28 +4106,56 @@ $("#navRecents").onclick=openRecents;
 document.addEventListener("pointerdown",e=>{
   if(!e.target.closest?.("#notifPanel,#quickPanel,#sbnotif,#sbquick,#sbquick2"))closePanels();
 });
-/* ---- indikator backend hidup/mati ---- */
+/* ---- indikator backend hidup/mati (/api/health + banner) ---- */
+let backendRetryTimer=null;
+function backendBanner(show){
+  let b=$("#backendBanner");
+  if(!b){
+    b=document.createElement("div");b.id="backendBanner";b.setAttribute("role","alert");
+    b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3 2.5 20h19z"/><path d="M12 10v4M12 17.5h.01"/></svg>'
+      +'<span>Backend tidak terhubung — mencoba lagi…</span>'
+      +'<button type="button" id="backendRetry">Coba lagi</button>';
+    document.body.appendChild(b);
+    b.querySelector("#backendRetry").onclick=()=>pollBackend();
+  }
+  b.classList.toggle("show",!!show);
+}
 async function pollBackend(){
-  const st=await asterApi("/api/status");
-  if(lastBackend!==null&&!!st!==lastBackend){
-    if(!st){backendDownPending=true;
+  const [health,st]=await Promise.all([
+    asterApi("/api/health",{timeout:4000}),asterApi("/api/status")]);
+  /* backend lama tanpa /api/health tapi /api/status menjawab = tetap terhubung */
+  const sehat=!!((health&&health.ok!==false)||st);
+  if(lastBackend!==null&&sehat!==lastBackend){
+    if(!sehat){backendDownPending=true;
       toast("Backend mati — notifikasi dicatat saat hidup lagi")}
     else{
       if(backendDownPending){backendDownPending=false;
         notifySystem("Backend sempat mati","Server AsterOS tidak terjangkau beberapa saat, sekarang hidup lagi.","settings")}
       notifySystem("Backend hidup lagi","Shell terhubung kembali ke backend AsterOS.","settings");
+      if(window.__asterLoadInstalled)window.__asterLoadInstalled();
     }
   }
-  lastBackend=!!st;
+  lastBackend=sehat;
+  backendBanner(!sehat);
+  clearTimeout(backendRetryTimer);
+  if(!sehat)backendRetryTimer=setTimeout(()=>{if(!window.__asterGameOn)pollBackend()},3000);
   if(st)loadNotifs(false);
   const dot=$("#backendDot");
-  if(dot){dot.classList.toggle("ok",!!st);
-    $("#backendTxt").textContent=st?"backend hidup":"backend mati"}
-  if(st)$("#wstat").innerHTML=
-    `<b>${esc(st.linuxUtama.nama)}</b> ${esc(st.linuxUtama.versi)} · VM ${st.terminal.vmHidup?"hidup":"belum boot"}<br>`+
-    `<b>Container</b> ${st.containers.map(x=>esc(x.nama)).join(" · ")}<br>`+
-    `<b>zram</b> target ${st.zram.targetMB??st.zram.ukuranMB}M ${esc(st.zram.algoritma)} · <b>Android</b> Tinydroid terhubung backend`;
+  if(dot){dot.classList.toggle("ok",sehat);
+    $("#backendTxt").textContent=sehat?"backend hidup":"backend mati"}
+  const wstat=$("#wstat");
+  if(wstat){
+    if(st&&st.linuxUtama)wstat.innerHTML=
+      `<b>${esc(st.linuxUtama.nama)}</b> ${esc(st.linuxUtama.versi)} · VM ${st.terminal?.vmHidup?"hidup":"belum boot"}<br>`+
+      `<b>Container</b> ${(st.containers||[]).map(x=>esc(x.nama)).join(" · ")}<br>`+
+      `<b>zram</b> target ${st.zram?.targetMB??st.zram?.ukuranMB}M ${esc(st.zram?.algoritma||"")} · <b>Android</b> Tinydroid terhubung backend<br>`+
+      `<b>Backend</b> terhubung`;
+    else if(sehat)wstat.innerHTML="<b>Backend</b> terhubung (health OK)<br>Status sistem belum menjawab.";
+    else wstat.innerHTML="<b>Backend tidak terhubung</b><br>Mencoba lagi otomatis… jalankan backend AsterOS untuk status asli.";
+  }
+  return sehat;
 }
+window.__asterPollBackend=pollBackend;
 pollBackend();setInterval(()=>{if(!window.__asterGameOn)pollBackend()},10000);
 /* klik kanan desktop kosong + teks terpilih */
 bindCtx($("#desktop"),(x,y,e)=>{
@@ -3904,7 +4190,7 @@ const DOCK_DEFAULT=["files","docs","browser","terminal","store","gallery","notes
 function dockPins(){
   if(!Array.isArray(asterPrefs.dockPins)||!asterPrefs.dockPins.length)
     asterPrefs.dockPins=[...DOCK_DEFAULT];
-  asterPrefs.dockPins=asterPrefs.dockPins.filter(id=>apps[id]||id.startsWith("webapp-"));
+  asterPrefs.dockPins=asterPrefs.dockPins.filter(id=>apps[id]||id.startsWith("webapp-")||id.startsWith("installed-"));
   return asterPrefs.dockPins;
 }
 function dockTogglePin(id){
@@ -3912,7 +4198,7 @@ function dockTogglePin(id){
   if(i>=0)pins.splice(i,1);else pins.push(id);
   saveState("settings",{...asterPrefs});
   renderTasks();
-  toast(i>=0?apps[id].name+" dilepas dari dock":apps[id].name+" disematkan ke dock");
+  toast(i>=0?(apps[id]?.name||id)+" dilepas dari dock":(apps[id]?.name||id)+" disematkan ke dock");
 }
 function dockCtx(id,x,y){
   const pins=dockPins(),s=state[id];
@@ -6146,6 +6432,630 @@ if(/native-mock-test/.test(location.hash)){
     setTimeout(()=>document.querySelector('[data-oscat="oslinux"]')?.click(),500)},400);
   if(/os-android/.test(location.hash))setTimeout(()=>{openApp("settings");
     setTimeout(()=>document.querySelector('[data-oscat="osandroid"]')?.click(),500)},400);
+})();
+
+
+
+/* ===== Download manager global + Terinstall + Update OS (kontrak /api/downloads dll) ===== */
+(function(){
+"use strict";
+const DL_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M6 11l6 6 6-6M5 21h14"/></svg>';
+let dlJobs=[],dlTimer=null,dlPolling=false;
+const dlWatchers=new Set();
+const dlPrevStatus=new Map();
+const JENIS_LABEL={fdroid:"F-Droid",aurora:"Aurora Store",microg:"microG",update:"Update OS",android:"Android",web:"Web",linux:"Linux",artcraft:"ArtCraft"};
+function dlStatusKind(j){
+  const s=String(j.status||"").toLowerCase();
+  if(/selesai|done|complete|sukses|berhasil|finished/.test(s))return"selesai";
+  if(/gagal|error|failed|fail/.test(s))return"gagal";
+  if(/batal|cancel/.test(s))return"dibatalkan";
+  if(/jeda|pause|tunda/.test(s))return"dijeda";
+  return"aktif";
+}
+const dlIsActive=j=>dlStatusKind(j)==="aktif";
+function dlPct(j){
+  const total=+j.total||0,got=+j.terunduh||0;
+  if(total>0)return Math.max(0,Math.min(100,got/total*100));
+  let p=+j.persen;if(isNaN(p))return dlStatusKind(j)==="selesai"?100:null;
+  if(p<=1)p*=100;return Math.max(0,Math.min(100,p));
+}
+function fmtEta(s){
+  s=+s;if(!isFinite(s)||s<0)return"—";
+  if(s<60)return Math.ceil(s)+" dtk";
+  if(s<3600)return Math.floor(s/60)+" mnt "+Math.ceil(s%60)+" dtk";
+  return Math.floor(s/3600)+" jam "+Math.floor(s%3600/60)+" mnt";
+}
+function dlJobHtml(j){
+  const kind=dlStatusKind(j),pct=dlPct(j);
+  const label={aktif:"Mengunduh",selesai:"Selesai",gagal:"Gagal",dibatalkan:"Dibatalkan",dijeda:"Dijeda"}[kind];
+  const indet=kind==="aktif"&&pct==null;
+  const meta=[];
+  if(pct!=null)meta.push("<b>"+pct.toFixed(pct<10?1:0).replace(".",",")+"%</b>");
+  meta.push(esc(fmtSize(+j.terunduh||0))+(+j.total>0?" / "+esc(fmtSize(+j.total)):""));
+  if(kind==="aktif"&&+j.kecepatanBps>0)meta.push(esc(fmtSize(+j.kecepatanBps))+"/dtk");
+  if(kind==="aktif"&&j.etaDetik!=null)meta.push("ETA "+esc(fmtEta(j.etaDetik)));
+  if(j.berkas)meta.push(esc(String(j.berkas).split("/").pop()));
+  let actions="";
+  if(kind==="aktif")actions=`<button data-dl-cancel="${esc(j.id)}">Batalkan</button>`;
+  if(kind==="dijeda"||kind==="gagal"||kind==="dibatalkan")
+    actions=`<button data-dl-resume="${esc(j.id)}">Lanjutkan</button>`;
+  return `<div class="dljob" data-job="${esc(j.id)}">
+    <div class="dlhead"><div class="dlname">${esc(j.nama||j.packageId||j.id)}
+      <small>${esc(JENIS_LABEL[j.jenis]||j.jenis||"Unduhan")}${j.packageId?" · "+esc(j.packageId):""}</small></div>
+      <span class="dlstatus ${kind==="aktif"?"aktif":kind}">${label}</span></div>
+    <div class="dlbar ${kind}${indet?" indet":""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+      ${pct!=null?`aria-valuenow="${Math.round(pct)}"`:""} aria-label="Progres ${esc(j.nama||"unduhan")}">
+      <i style="width:${pct==null?0:pct}%"></i></div>
+    <div class="dlmeta">${meta.map(m=>"<span>"+m+"</span>").join("")}</div>
+    ${j.error?`<div class="dlerr">${esc(j.error)}</div>`:""}
+    ${actions?`<div class="dlactions">${actions}</div>`:""}</div>`;
+}
+const dlListHtml=()=>dlJobs.length?dlJobs.map(dlJobHtml).join("")
+  :'<p class="dlempty">Belum ada unduhan. Unduh aplikasi dari F-Droid, Aurora, microG, atau update OS — progresnya muncul di sini.</p>';
+/* panel tray */
+const dlPanel=document.createElement("section");
+dlPanel.id="dlPanel";dlPanel.setAttribute("aria-label","Unduhan");
+dlPanel.innerHTML=`<h3>${DL_SVG} Unduhan</h3>
+  <p class="dlsub">Semua unduhan AsterOS dalam satu tempat — F-Droid, Aurora, microG, dan update OS.</p>
+  <div id="dlList"></div>`;
+document.body.appendChild(dlPanel);
+const dlBtn=document.createElement("button");
+dlBtn.className="mb";dlBtn.id="mbDownload";dlBtn.title="Unduhan";
+dlBtn.setAttribute("aria-label","Unduhan");
+dlBtn.innerHTML=DL_SVG+'<span class="dlbadge" id="dlBadge">0</span>';
+const sbNotif=$("#sbnotif");
+if(sbNotif&&sbNotif.parentNode)sbNotif.parentNode.insertBefore(dlBtn,sbNotif);
+else $("#statusbar")?.appendChild(dlBtn);
+function dlRender(){
+  const list=$("#dlList");if(list)list.innerHTML=dlListHtml();
+  const active=dlJobs.filter(dlIsActive).length;
+  const badge=$("#dlBadge");
+  if(badge){badge.textContent=active;dlBtn.classList.toggle("has",active>0);
+    dlBtn.classList.toggle("busy",active>0);
+    dlBtn.title=active?active+" unduhan berjalan":"Unduhan";}
+  dlWatchers.forEach(w=>{
+    if(!document.contains(w.el)){
+      if(Date.now()-w.born>15000)dlWatchers.delete(w);
+      return}
+    const job=w.match(dlJobs);
+    const html=job?dlJobHtml(job):"";
+    if(w.el.innerHTML!==html)w.el.innerHTML=html;
+    if(job){
+      const kind=dlStatusKind(job);
+      if((kind==="selesai"||kind==="gagal")&&w.lastKind!==kind){
+        w.lastKind=kind;if(w.onTerminal)w.onTerminal(job,kind);
+      }else if(kind==="aktif")w.lastKind=kind;
+    }
+  });
+}
+dlBtn.onclick=()=>{
+  const open=dlPanel.classList.toggle("open");
+  if(open){dlRender();dlPollNow()}
+};
+document.addEventListener("pointerdown",e=>{
+  if(dlPanel.classList.contains("open")&&!e.target.closest?.("#dlPanel,#mbDownload"))
+    dlPanel.classList.remove("open");
+});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape")dlPanel.classList.remove("open")});
+/* aksi Batal / Lanjut (delegasi: panel + inline di mana pun) */
+document.addEventListener("click",async e=>{
+  const c=e.target.closest?.("[data-dl-cancel]"),r=e.target.closest?.("[data-dl-resume]");
+  const btn=c||r;if(!btn)return;
+  const id=c?c.dataset.dlCancel:r.dataset.dlResume;
+  btn.disabled=true;btn.textContent=c?"Membatalkan…":"Melanjutkan…";
+  const res=await asterApiFull("/api/downloads/"+(c?"cancel":"resume"),
+    {method:"POST",timeout:15000,body:{id}});
+  if(!res.ok)toast((c?"Gagal membatalkan: ":"Gagal melanjutkan: ")+res.error);
+  dlPollNow();
+});
+function dlSchedule(){
+  clearTimeout(dlTimer);
+  const active=dlJobs.some(dlIsActive);
+  dlTimer=setTimeout(dlPollNow,active||dlPanel.classList.contains("open")?600:20000);
+}
+async function dlPollNow(){
+  if(dlPolling)return;dlPolling=true;
+  try{
+    const r=await asterApiFull("/api/downloads",{timeout:5000});
+    if(r.ok&&r.data&&Array.isArray(r.data.jobs)){
+      dlJobs=r.data.jobs;
+      dlJobs.forEach(j=>{
+        const kind=dlStatusKind(j),prev=dlPrevStatus.get(j.id);
+        if(prev&&prev!==kind&&(kind==="selesai"||kind==="gagal")){
+          toast(kind==="selesai"?(j.nama||"Unduhan")+" selesai diunduh"
+            :"Unduhan gagal: "+(j.nama||"")+(j.error?" — "+j.error:""));
+          document.dispatchEvent(new CustomEvent("aster-download-"+kind,{detail:{job:j}}));
+          if(kind==="selesai")loadInstalled();
+        }
+        dlPrevStatus.set(j.id,kind);
+      });
+      dlRender();
+    }
+  }finally{dlPolling=false;dlSchedule()}
+}
+/* helper global: window.asterDownload(jenis, packageId, {nama}) -> job|null */
+window.asterDownload=async function(jenis,packageId,opts){
+  opts=opts||{};
+  let r;
+  if(jenis==="update"){
+    r=await asterApiFull("/api/update/download",{method:"POST",timeout:30000,
+      body:{nama:packageId}});
+  }else{
+    r=await asterApiFull("/api/downloads",{method:"POST",timeout:30000,
+      body:{jenis,packageId,nama:opts.nama||undefined,sumber:jenis}});
+  }
+  if(!r.ok){
+    /* backend lama tanpa download manager: jalur lama tetap jalan, dikatakan jujur */
+    if(r.status===404&&(jenis==="fdroid"||jenis==="aurora"||jenis==="microg")){
+      toast("Backend lama tanpa download manager — mengunduh lewat jalur lama…");
+      const old=jenis==="microg"
+        ?await asterApiFull("/api/android/microg",{method:"POST",timeout:300000,body:{}})
+        :await asterApiFull("/api/android/fdroid",{method:"POST",timeout:300000,body:{packageId}});
+      toast(old.ok?"Terunduh dan masuk antrean install":"Gagal unduh: "+old.error);
+      document.dispatchEvent(new CustomEvent("aster-download-selesai",{detail:{job:null}}));
+      loadInstalled();return null;
+    }
+    toast("Gagal memulai unduhan: "+r.error);return null;
+  }
+  const job=(r.data&&(r.data.job||r.data))||null;
+  toast("Mengunduh "+(opts.nama||packageId)+" — lihat progres di tombol Unduhan");
+  if(job&&job.id)dlPrevStatus.set(job.id,dlStatusKind(job));
+  dlPollNow();
+  return job;
+};
+/* pantau progres inline di elemen mana pun */
+window.asterDownloadWatch=function(el,match,onTerminal){
+  const w={el,match,onTerminal,lastKind:null,born:Date.now()};
+  dlWatchers.add(w);dlRender();dlPollNow();
+  return w;
+};
+window.__asterDlJobs=()=>dlJobs;
+window.__asterDlMatch=(jobs,pred)=>{
+  const m=jobs.filter(pred);
+  return m.find(j=>dlStatusKind(j)==="aktif")||m[m.length-1]||null};
+window.__asterDlListHtml=dlListHtml;
+window.__asterDlOpen=()=>{dlPanel.classList.add("open");dlRender();dlPollNow()};
+document.addEventListener("aster-download-selesai",()=>dlRender());
+dlPollNow();
+
+/* ===== Aplikasi terinstall (/api/apps/installed) ===== */
+let installedApps=[];
+const instRegId=a=>"installed-"+String(a.id||a.packageId||a.nama||"app")
+  .replace(/[^a-zA-Z0-9_-]/g,"_").slice(0,60);
+const INST_SVG={
+  android:'<svg viewBox="0 0 24 24" fill="none" stroke="#7BD88F" stroke-width="2" stroke-linecap="round"><rect x="5" y="8" width="14" height="10" rx="3"/><path d="M8 8l-2-3M16 8l2-3M9 13h.01M15 13h.01M9 21v-3M15 21v-3"/></svg>',
+  web:'<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>',
+  linux:'<svg viewBox="0 0 24 24" fill="none" stroke="#D0BCFF" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M12 15h5"/></svg>',
+  artcraft:'<svg viewBox="0 0 24 24" fill="none" stroke="#f472b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z"/><path d="M14.5 6.5l3 3"/></svg>'};
+function instGlyph(a){
+  const ikon=a.ikon&&String(a.ikon);
+  if(ikon&&/^(https?:|data:image\/|\/)/.test(ikon))
+    return `<img class="instimg" alt="" referrerpolicy="no-referrer" src="${esc(ikon)}" data-jenis="${esc(a.jenis||"")}">`;
+  return INST_SVG[a.jenis]||INST_SVG.web;
+}
+document.addEventListener("error",e=>{
+  const img=e.target;
+  if(img&&img.classList&&img.classList.contains("instimg")){
+    const span=document.createElement("span");
+    span.innerHTML=INST_SVG[img.dataset.jenis]||INST_SVG.web;
+    img.replaceWith(span.firstChild);
+  }
+},true);
+async function openInstalled(a){
+  $("#launcher")?.classList.remove("open");
+  if(a.jenis==="android"){
+    openApp("android");
+    const nama=a.berkas?String(a.berkas).split("/").pop():a.nama;
+    toast("Menjalankan "+a.nama+" di Android (Tinydroid)…");
+    const r=await asterApiFull("/api/android/run",{method:"POST",timeout:60000,
+      body:{nama,packageId:a.packageId||undefined}});
+    toast(r.ok?a.nama+" jalan di Tinydroid":"Tinydroid menolak "+a.nama+": "+(r.error||"lihat jendela Android"));
+  }else if(a.jenis==="web"||a.jenis==="artcraft"){
+    if(a.jenis==="artcraft"&&apps.artcraft){openApp("artcraft");return}
+    const url=a.url||"";
+    if(url&&typeof registerWebApp==="function"){
+      const entry={id:"installed-"+(a.id||a.nama),nama:a.nama,url,ikon:a.ikon||"",warna:""};
+      openApp(registerWebApp(entry));
+    }else openApp("browser");
+  }else if(a.jenis==="linux"){
+    const cmd=String(a.packageId||a.nama||"").replace(/[^a-zA-Z0-9._+-]/g,"");
+    runInTerminal(cmd||"echo aplikasi linux");
+  }else openApp(instRegId(a));
+}
+async function deleteInstalled(a){
+  if(!confirm("Hapus "+a.nama+" dari aplikasi terinstall?"))return false;
+  const r=await asterApiFull("/api/apps/installed?id="+encodeURIComponent(a.id),
+    {method:"DELETE",timeout:20000});
+  if(!r.ok){toast("Gagal menghapus "+a.nama+": "+r.error);return false}
+  const rid=instRegId(a);
+  if(state[rid]){state[rid].el.remove();delete state[rid]}
+  if(Array.isArray(asterPrefs.dockPins)&&asterPrefs.dockPins.includes(rid)){
+    asterPrefs.dockPins=asterPrefs.dockPins.filter(p=>p!==rid);
+    saveState("settings",{...asterPrefs});
+  }
+  delete apps[rid];
+  toast(a.nama+" dihapus");
+  loadInstalled();renderTasks();
+  return true;
+}
+function registerInstalled(a){
+  const rid=instRegId(a);
+  apps[rid]={name:a.nama||a.packageId||"Aplikasi",glyph:instGlyph(a),w:520,h:460,
+    installed:a,
+    body:()=>{
+      const d=document.createElement("div");d.className="body";
+      d.innerHTML=`<div class="fddetail"><div class="fdhead">
+        <span class="fdico big fallback" style="display:grid;place-items:center">${instGlyph(a)}</span>
+        <div><h4>${esc(a.nama||"")}</h4>
+        <p class="fdpkg">${esc(a.packageId||"")}</p>
+        <p style="color:var(--muted);font-size:13px">${esc(a.jenis||"")}${a.versi?" · v"+esc(a.versi):""}${a.ukuran?" · "+fmtSize(a.ukuran):""}${a.sumber?" · "+esc(a.sumber):""}${a.status?" · "+esc(a.status):""}</p></div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">
+        <button class="btn" data-inst-open>Buka</button>
+        <button class="btn danger" data-inst-del>Hapus</button></div></div>`;
+      d.querySelector("[data-inst-open]").onclick=()=>openInstalled(a);
+      d.querySelector("[data-inst-del]").onclick=async()=>{
+        if(await deleteInstalled(a)&&state[rid])act(rid,"close")};
+      return d;
+    }};
+  return rid;
+}
+function renderInstalledLauncher(){
+  const box=$("#installedBox");if(!box)return;
+  const grid=box.querySelector("#installedGrid"),note=box.querySelector("#installedNote");
+  grid.innerHTML="";
+  if(!installedApps.length){
+    note.textContent="Belum ada aplikasi terinstall. Unduh dari F-Droid/Aurora, pasang web app, atau paket Linux — nanti muncul di sini.";
+    return;
+  }
+  note.textContent=installedApps.length+" aplikasi terinstall (Android, web, Linux, ArtCraft). Klik kanan / tahan: sematkan ke dock atau hapus.";
+  installedApps.forEach(a=>{
+    const rid=registerInstalled(a);
+    const b=document.createElement("button");
+    b.className="app";b.dataset.appid=rid;b.dataset.installed="1";
+    b.innerHTML=`<span class="glyph">${instGlyph(a)}</span><span>${esc(a.nama||a.packageId||"")}</span><small>${esc(a.jenis||"")}</small>`;
+    b.onclick=()=>openInstalled(a);
+    bindCtx(b,(x,y)=>{
+      const pins=dockPins();
+      showCtx(x,y,[
+        {label:"Buka "+(a.nama||""),icon:"open",fn:()=>openInstalled(a)},
+        {label:pins.includes(rid)?"Lepas dari dock":"Sematkan ke dock",icon:"snap",
+         fn:()=>dockTogglePin(rid)},
+        {sep:true},
+        {label:"Hapus aplikasi",icon:"trash",danger:true,fn:()=>deleteInstalled(a)},
+      ],a.nama||"Terinstall");
+    });
+    grid.appendChild(b);
+  });
+  renderTasks();
+}
+async function loadInstalled(){
+  const r=await asterApiFull("/api/apps/installed",{timeout:8000});
+  if(r.ok&&r.data&&Array.isArray(r.data.apps)){
+    installedApps=r.data.apps;
+    installedApps.forEach(registerInstalled);
+  }
+  renderInstalledLauncher();
+  document.dispatchEvent(new CustomEvent("aster-installed-changed",
+    {detail:{apps:installedApps}}));
+  return installedApps;
+}
+window.__asterInstalled=()=>installedApps;
+window.__asterLoadInstalled=loadInstalled;
+window.__asterOpenInstalled=openInstalled;
+window.__asterDeleteInstalled=deleteInstalled;
+window.__asterInstGlyph=instGlyph;
+/* bagian Terinstall di launcher */
+(function launcherInstalled(){
+  const launcher=$("#launcher");if(!launcher||$("#installedBox"))return;
+  const box=document.createElement("div");box.id="installedBox";
+  box.innerHTML=`<h3>Terinstall</h3>
+    <p class="sub" id="installedNote">Memuat aplikasi terinstall dari backend…</p>
+    <div class="apps" id="installedGrid"></div>`;
+  const anchor=$("#webappBox")||$("#modes");
+  if(anchor)launcher.insertBefore(box,anchor);else launcher.appendChild(box);
+})();
+loadInstalled();
+
+/* ===== Update OS (/api/update/check) + badge Pengaturan/dock ===== */
+const UPD_CACHE_KEY="aster-update-cache-v1",UPD_INTERVAL=6*60*60*1000;
+let updData=null;
+try{
+  const c=JSON.parse(localStorage.getItem(UPD_CACHE_KEY));
+  if(c&&c.data)updData=c.data;
+}catch(e){}
+function updPlatform(){
+  const ua=navigator.userAgent||"";
+  if(/android/i.test(ua))return"android";
+  if(/windows/i.test(ua))return"windows";
+  if(/macintosh|mac os/i.test(ua))return"mac";
+  if(/linux/i.test(ua))return"linux";
+  return"";
+}
+function updAssetCocok(nama){
+  const n=String(nama||"").toLowerCase(),p=updPlatform();
+  if(!p)return false;
+  if(p==="android")return n.endsWith(".apk")||n.includes("android");
+  if(p==="windows")return /\.(exe|msi)$/.test(n)||n.includes("windows")||n.includes("win");
+  if(p==="mac")return n.endsWith(".dmg")||n.includes("mac")||n.includes("darwin");
+  if(p==="linux")return /\.(appimage|deb|rpm|tar\.gz|tar\.xz|tgz)$/.test(n)||n.includes("linux");
+  return false;
+}
+function applyUpdateBadge(){
+  const ada=!!(updData&&updData.adaUpdate);
+  document.querySelectorAll("#launcherApps .app[data-appid='settings']").forEach(b=>{
+    let dot=b.querySelector(".updbadge");
+    if(ada&&!dot){dot=document.createElement("span");dot.className="updbadge";
+      dot.title="Update OS tersedia";b.appendChild(dot)}
+    if(!ada&&dot)dot.remove();
+  });
+  document.querySelectorAll("#tasks .dockitem").forEach(b=>{
+    if(!/Pengaturan/.test(b.getAttribute("aria-label")||""))return;
+    let dot=b.querySelector(".updbadge");
+    if(ada&&!dot){dot=document.createElement("span");dot.className="updbadge";
+      dot.title="Update OS tersedia";b.appendChild(dot)}
+    if(!ada&&dot)dot.remove();
+  });
+  document.querySelectorAll("[data-updcat]").forEach(b=>{
+    let dot=b.querySelector(".updbadge");
+    if(ada&&!dot){dot=document.createElement("span");dot.className="updbadge";b.appendChild(dot)}
+    if(!ada&&dot)dot.remove();
+    const small=b.querySelector("small");
+    if(small){const t=updData
+      ?(updData.adaUpdate?"Update "+(updData.versiTerbaru||"baru")+" tersedia"
+        :"AsterOS "+(updData.versiSaatIni||"")+" · sudah terbaru")
+      :"Cek versi terbaru AsterOS";
+      if(small.textContent!==t)small.textContent=t}
+  });
+}
+/* badge tetap nempel sesudah dock dirender ulang */
+const _renderTasksDl=renderTasks;
+renderTasks=function(){_renderTasksDl();applyUpdateBadge()};
+async function checkUpdate(force){
+  if(!force){
+    try{
+      const c=JSON.parse(localStorage.getItem(UPD_CACHE_KEY));
+      if(c&&Date.now()-c.waktu<UPD_INTERVAL){updData=c.data;applyUpdateBadge();return updData}
+    }catch(e){}
+  }
+  const r=await asterApiFull("/api/update/check"+(force?"?force=1":""),{timeout:30000});
+  if(r.ok&&r.data){
+    updData=r.data;
+    try{localStorage.setItem(UPD_CACHE_KEY,
+      JSON.stringify({waktu:Date.now(),data:updData}))}catch(e){}
+    applyUpdateBadge();
+    document.dispatchEvent(new CustomEvent("aster-update-checked",{detail:{data:updData}}));
+  }
+  return updData;
+}
+window.__asterCheckUpdate=checkUpdate;
+window.__asterUpdateData=()=>updData;
+function renderUpdateDetail(detail){
+  const wrap=detail.closest(".setwrap");
+  if(wrap)wrap.classList.add("show-detail");
+  detail.scrollTop=0;
+  detail.innerHTML=`<button class="setback" data-updback>‹ Pengaturan</button>
+    <h3 class="settitle">Update OS</h3>
+    <p class="setsub">Periksa dan pasang versi AsterOS terbaru. Tidak ada yang dipasang paksa — kamu yang memutuskan.</p>
+    <div id="updBody"><p class="setempty">Memuat info update…</p></div>`;
+  detail.querySelector("[data-updback]").onclick=()=>{
+    if(wrap)wrap.classList.remove("show-detail");
+    detail.innerHTML='<p class="setempty">Pilih kategori di sebelah kiri.</p>';
+  };
+  const body=detail.querySelector("#updBody");
+  const paint=()=>{
+    if(!document.contains(body))return;
+    const d=updData;
+    if(!d){
+      body.innerHTML=`<div class="honest"><b>Belum bisa cek update.</b> Backend tidak terhubung atau endpoint update belum menjawab.</div>
+        <button class="btn" id="updCheck">Cek update</button>`;
+    }else{
+      const aset=(d.aset||[]).slice().sort((a,b)=>
+        (updAssetCocok(b.nama)?1:0)-(updAssetCocok(a.nama)?1:0));
+      body.innerHTML=`
+      <div class="setcard">
+        <div class="setrow"><div class="grow"><b>Versi saat ini</b><small>AsterOS yang sedang berjalan</small></div><span class="val">${esc(d.versiSaatIni||"—")}</span></div>
+        <div class="setrow"><div class="grow"><b>Versi terbaru</b><small>${d.adaUpdate?"Update tersedia — silakan unduh bila siap":"Sudah versi terbaru"}</small></div><span class="val">${esc(d.versiTerbaru||"—")}</span></div>
+      </div>
+      ${d.error?`<div class="honest"><b>Cek update bermasalah:</b> ${esc(d.error)}</div>`:""}
+      ${d.catatan?`<p class="setgroup">Catatan rilis</p><div class="setcard"><p class="updnotes">${esc(d.catatan)}</p></div>`:""}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:14px 0">
+        <button class="btn" id="updCheck">Cek update</button>
+        <button class="btn ghost" id="updDlPanel">Lihat unduhan</button>
+      </div>
+      ${aset.length?`<p class="setgroup">Berkas rilis ${esc(d.versiTerbaru||"")}</p>
+        <div id="updAset">${aset.map(a=>`
+          <div class="updasset" data-aset="${esc(a.nama)}">
+            <div class="grow"><b>${esc(a.nama)}</b>
+              <small>${a.ukuran?fmtSize(a.ukuran):"ukuran tidak diketahui"}${a.sha256?" · sha256 "+esc(String(a.sha256).slice(0,16))+"…":""}</small>
+              <div class="dlinline" data-upd-inline></div></div>
+            ${updAssetCocok(a.nama)?'<span class="updmatch">Cocok perangkat ini</span>':""}
+            <button class="btn" data-upd-dl="${esc(a.nama)}">Unduh &amp; pasang</button>
+          </div>`).join("")}</div>`
+        :'<p class="setempty">Tidak ada berkas rilis pada info update ini.</p>'}`;
+    }
+    const chk=body.querySelector("#updCheck");
+    if(chk)chk.onclick=async()=>{
+      chk.disabled=true;chk.textContent="Mengecek…";
+      await checkUpdate(true);
+      toast(updData?(updData.adaUpdate?"Update "+(updData.versiTerbaru||"")+" tersedia"
+        :"AsterOS sudah versi terbaru"):"Gagal cek update — backend tidak terhubung");
+      paint();
+    };
+    const panelBtn=body.querySelector("#updDlPanel");
+    if(panelBtn)panelBtn.onclick=()=>window.__asterDlOpen();
+    body.querySelectorAll("[data-upd-dl]").forEach(btn=>{
+      const nama=btn.dataset.updDl;
+      const inline=btn.closest(".updasset").querySelector("[data-upd-inline]");
+      let installing=false;
+      const watch=window.asterDownloadWatch(inline,
+        jobs=>window.__asterDlMatch(jobs,j=>j.nama===nama||j.packageId===nama),
+        async(job,kind)=>{
+          if(kind!=="selesai"||installing)return;
+          installing=true;
+          btn.disabled=true;btn.textContent="Memasang update…";
+          const r=await asterApiFull("/api/update/install",
+            {method:"POST",timeout:120000,body:{jobId:job.id}});
+          toast(r.ok?"Update terpasang — mulai ulang AsterOS untuk memakai versi baru"
+            :"Unduhan selesai, pasang gagal: "+r.error);
+          btn.disabled=false;btn.textContent=r.ok?"Terpasang":"Pasang update";
+          if(!r.ok)btn.onclick=()=>{installing=false;watch.lastKind=null;
+            window.asterDownloadWatch(inline,watch.match,watch.onTerminal)};
+        });
+      btn.onclick=async()=>{
+        btn.disabled=true;btn.textContent="Mengunduh…";
+        const job=await window.asterDownload("update",nama,{nama});
+        if(!job){btn.disabled=false;btn.textContent="Unduh & pasang"}
+      };
+    });
+  };
+  paint();
+  checkUpdate(false).then(paint);
+}
+window.__asterRenderUpdate=renderUpdateDetail;
+/* kategori Update OS di Pengaturan (pola injeksi sama seperti kategori OS lain) */
+const UPD_ICON='<span class="setico" style="background:rgba(123,216,143,.2);color:#7BD88F"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/></svg></span>';
+let injectUpdBusy=false;
+function injectUpdateCat(){
+  if(injectUpdBusy)return;injectUpdBusy=true;
+  try{
+  document.querySelectorAll(".setlist").forEach(list=>{
+    if(list.querySelector("[data-updcat]"))return;
+    const detail=list.closest(".setwrap")?.querySelector(".setdetail");
+    if(!detail)return;
+    const b=document.createElement("button");
+    b.className="setcat";b.dataset.updcat="update";
+    b.innerHTML=UPD_ICON+'<span class="grow"><b>Update OS</b><small>Cek versi terbaru AsterOS</small></span><span class="setchev" aria-hidden="true">›</span>';
+    b.onclick=()=>{
+      list.querySelectorAll(".setcat").forEach(x=>x.classList.toggle("on",x===b));
+      renderUpdateDetail(detail);
+    };
+    const about=list.querySelector('[data-cat="about"]');
+    if(about)list.insertBefore(b,about);else list.appendChild(b);
+  });
+  applyUpdateBadge();
+  }finally{injectUpdBusy=false}
+}
+new MutationObserver(injectUpdateCat).observe(document.body,{childList:true,subtree:true});
+injectUpdateCat();
+applyUpdateBadge();
+checkUpdate(false);
+setInterval(()=>checkUpdate(true),UPD_INTERVAL);
+document.addEventListener("aster-settings-cat",e=>{
+  if(e.detail&&e.detail.cat==="update")
+    setTimeout(()=>document.querySelector("[data-updcat]")?.click(),80);
+});
+/* tautan dalam: #fdroid, #unduhan, #update, #terinstall */
+if(/fdroid/.test(location.hash))setTimeout(()=>openApp("fdroid"),400);
+if(/unduhan/.test(location.hash))setTimeout(()=>window.__asterDlOpen(),500);
+if(/update/.test(location.hash))setTimeout(()=>openSettingsCat("update"),400);
+if(/terinstall/.test(location.hash))setTimeout(()=>{
+  $("#launcher")?.classList.add("open");loadInstalled()},400);
+})();
+
+
+/* ===== Aplikasi Android asli via Tinydroid: F-Droid / Aurora / microG =====
+   Ikon launcher/dock membuka aplikasi resmi di jendela Tinydroid.
+   Jendela katalog web hanya fallback/cari cepat berlabel jelas. */
+(function(){
+"use strict";
+const REAL_APPS={
+  fdroid:{nama:"F-Droid",packageId:"org.fdroid.fdroid",jenis:"fdroid",
+    fallbackLabel:"Buka katalog cepat (fallback)"},
+  aurora:{nama:"Aurora Store",packageId:"com.aurora.store",jenis:"fdroid",
+    fallbackLabel:"Buka jendela Aurora (fallback)"},
+  microg:{nama:"microG",packageId:"com.google.android.gms",jenis:"microg",
+    fallbackLabel:"Buka jendela microG (fallback)"},
+};
+const APPICO_FALLBACK={
+  fdroid:'<svg viewBox="0 0 24 24" fill="none" stroke="#D0BCFF" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9M12 7v5l3 3"/></svg>',
+  aurora:'<svg viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg>',
+  microg:'<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/></svg>'};
+function appicoFallback(img){
+  const span=document.createElement("span");
+  span.innerHTML=APPICO_FALLBACK[img.dataset.appico]||APPICO_FALLBACK.fdroid;
+  if(span.firstChild)img.replaceWith(span.firstChild);
+}
+document.addEventListener("error",e=>{
+  const img=e.target;
+  if(img&&img.classList&&img.classList.contains("appico"))appicoFallback(img);
+},true);
+document.querySelectorAll("img.appico").forEach(img=>{
+  if(img.complete&&img.naturalWidth===0)appicoFallback(img);
+});
+let pendingRealLaunch=null;
+function realStatusCard(id,ok,judul,alasan){
+  const cfg=REAL_APPS[id];
+  const androidWin=state.android&&state.android.el;
+  const body=androidWin?androidWin.querySelector(".body"):null;
+  if(!body)return;
+  let card=body.querySelector("#realAppStatus");
+  if(!card){card=document.createElement("div");card.id="realAppStatus";
+    body.insertBefore(card,body.firstChild)}
+  card.className=ok?"ok":"";
+  card.innerHTML=`<b>${esc(judul)}</b>
+    ${alasan?`<p class="alasan">${esc(alasan)}</p>`:""}
+    <div class="btnrow" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      ${ok?"":`<button class="btn" data-real-retry>Coba lagi</button>`}
+      <button class="btn ghost" data-real-fallback>${esc(cfg.fallbackLabel)}</button>
+      <button class="btn ghost" data-real-downloads>Lihat unduhan</button>
+    </div>`;
+  const retry=card.querySelector("[data-real-retry]");
+  if(retry)retry.onclick=()=>launchRealApp(id);
+  card.querySelector("[data-real-fallback]").onclick=()=>openFallback(id);
+  card.querySelector("[data-real-downloads]").onclick=()=>window.__asterDlOpen&&window.__asterDlOpen();
+}
+async function launchRealApp(id){
+  const cfg=REAL_APPS[id];if(!cfg)return;
+  const installed=window.__asterLoadInstalled?await window.__asterLoadInstalled():[];
+  const found=(installed||[]).find(a=>a.packageId===cfg.packageId);
+  if(!found){
+    pendingRealLaunch=id;
+    toast(cfg.nama+" asli belum terinstall — mengunduh APK resmi "+cfg.packageId+"…");
+    const job=await window.asterDownload(cfg.jenis,cfg.packageId,{nama:cfg.nama});
+    openFallback(id);
+    if(!job)pendingRealLaunch=null;
+    return;
+  }
+  openApp("android");
+  toast("Menjalankan "+cfg.nama+" asli di Tinydroid…");
+  const nama=found.berkas?String(found.berkas).split("/").pop():found.nama;
+  const r=await asterApiFull("/api/android/run",{method:"POST",timeout:90000,
+    body:{nama,packageId:cfg.packageId}});
+  if(r.ok){
+    realStatusCard(id,true,cfg.nama+" asli jalan di Tinydroid",
+      "Aplikasi resmi "+cfg.packageId+" dijalankan lewat backend di jendela Android ini.");
+    toast(cfg.nama+" asli jalan di Tinydroid");
+  }else{
+    realStatusCard(id,false,"Tinydroid menolak menjalankan "+cfg.nama+" asli",
+      "Alasan asli dari backend: "+(r.error||"tidak ada alasan")+
+      ". Aplikasi belum jalan — coba lagi, atau pakai fallback di bawah.");
+    toast("Tinydroid menolak "+cfg.nama+": "+(r.error||"lihat jendela Android"));
+  }
+}
+window.__asterLaunchReal=launchRealApp;
+/* unduhan aplikasi asli selesai -> langsung coba jalankan di Tinydroid */
+document.addEventListener("aster-download-selesai",e=>{
+  const job=e.detail&&e.detail.job;
+  if(!pendingRealLaunch||!job)return;
+  const cfg=REAL_APPS[pendingRealLaunch];
+  if(job.packageId===cfg.packageId||job.jenis===cfg.jenis){
+    const id=pendingRealLaunch;pendingRealLaunch=null;
+    setTimeout(()=>launchRealApp(id),600);
+  }
+});
+/* ikon launcher/dock/menu: aplikasi asli dulu, katalog hanya fallback */
+const _openAppReal=openApp;
+let bypassReal=false;
+function openFallback(id){
+  bypassReal=true;
+  try{_openAppReal(id)}finally{bypassReal=false}
+}
+window.__asterOpenFallback=openFallback;
+openApp=function(id){
+  if(!bypassReal&&REAL_APPS[id]){launchRealApp(id);return}
+  return _openAppReal(id);
+};
 })();
 
 </script>

@@ -1,0 +1,7 @@
+# Dihasilkan workflow / skrip siapkan-runtime.sh dari shell/ + backend/
+# dan cross-compile backend-rust; jangan commit salinannya.
+app/src/main/assets/runtime/
+app/src/main/jniLibs/
+app/build/
+build/
+.gradle/

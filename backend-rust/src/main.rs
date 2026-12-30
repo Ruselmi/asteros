@@ -36,6 +36,8 @@ struct App {
     td: Mutex<TdState>,
     ram_cache: Mutex<(i64, String)>, // alokasiMiB, mode (cermin state sidecar)
     containers_cache: Mutex<Option<(Instant, Value)>>,
+    jobs: Mutex<Vec<DlJob>>,
+    registry_lock: Mutex<()>,
     mulai: Instant,
 }
 type Resp = (u16, String, Vec<u8>, Vec<(String, String)>);
@@ -111,7 +113,7 @@ fn write_json_file(p: &Path, v: &Value) {
     let _ = std::fs::write(p, serde_json::to_string_pretty(v).unwrap_or_default());
 }
 fn ensure_data(app: &App) {
-    for d in ["", "Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video"] {
+    for d in ["", "Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video", "updates"] {
         let _ = std::fs::create_dir_all(app.data.join(d));
     }
 }
@@ -166,11 +168,18 @@ fn rss_mb() -> i64 {
     }
     0
 }
+#[cfg(unix)]
+fn errno_val() -> i32 {
+    #[cfg(target_os = "android")]
+    unsafe { *libc::__errno() }
+    #[cfg(not(target_os = "android"))]
+    unsafe { *libc::__errno_location() }
+}
 fn get_priority() -> Value {
     #[cfg(unix)]
     unsafe {
         let p = libc::getpriority(libc::PRIO_PROCESS, 0);
-        if p == -1 && *libc::__errno_location() != 0 { return Value::Null; }
+        if p == -1 && errno_val() != 0 { return Value::Null; }
         return json!(p);
     }
     #[allow(unreachable_code)] Value::Null
@@ -179,7 +188,7 @@ fn set_priority(nice: i32) -> Result<(), String> {
     #[cfg(unix)]
     unsafe {
         if libc::setpriority(libc::PRIO_PROCESS, 0, nice) == 0 { return Ok(()); }
-        return Err(format!("errno {}", *libc::__errno_location()));
+        return Err(format!("errno {}", errno_val()));
     }
     #[allow(unreachable_code)] Err("tidak didukung di platform ini".into())
 }
@@ -1560,6 +1569,937 @@ fn ram_status_native(app: &App) -> Value {
         "catatan": "Host dari /proc/meminfo; guest dari /proc/meminfo + /proc/swaps lewat sidecar unkernel. Mode manual = tidak restart sendiri; mode auto dievaluasi berkala. Perubahan alokasi me-restart VM (antrean serial, tidak memotong exec) dan boot malas pada perintah berikutnya."})
 }
 
+/* ---------- versi / health / download manager / registry / update OS ----------
+   Unduhan TIDAK lagi sinkron di POST (dulu memblokir sampai 180 dtk):
+   POST membuat job, curl subprocess menulis berkas .part (resume -C -),
+   progress dibaca dari ukuran .part asli. Selesai: verifikasi sha256
+   (implementasi murni di bawah, tanpa crate baru), rename, parse APK,
+   antrean Tinydroid + registry aplikasi terinstall + notifikasi. */
+fn versi_saat_ini() -> String {
+    std::env::var("ASTER_VERSION").ok().filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/* SHA-256 murni (FIPS 180-4), streaming per blok 64 byte. */
+struct Sha256 { h: [u32; 8], buf: [u8; 64], buf_len: usize, total: u64 }
+const SHA_K: [u32; 64] = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+impl Sha256 {
+    fn new() -> Self { Sha256 { buf: [0; 64], buf_len: 0, total: 0, h: [
+        0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19] } }
+    fn blok(&mut self, b: &[u8]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 { w[i] = u32::from_be_bytes([b[i*4], b[i*4+1], b[i*4+2], b[i*4+3]]); }
+        for i in 16..64 {
+            let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
+            let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
+        }
+        let (mut a, mut b2, mut c, mut d, mut e, mut f, mut g, mut h) =
+            (self.h[0],self.h[1],self.h[2],self.h[3],self.h[4],self.h[5],self.h[6],self.h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA_K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b2) ^ (a & c) ^ (b2 & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b2; b2 = a; a = t1.wrapping_add(t2);
+        }
+        for (i, v) in [a,b2,c,d,e,f,g,h].iter().enumerate() {
+            self.h[i] = self.h[i].wrapping_add(*v);
+        }
+    }
+    fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let ambil = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + ambil].copy_from_slice(&data[..ambil]);
+            self.buf_len += ambil; data = &data[ambil..];
+            if self.buf_len == 64 { let b = self.buf; self.blok(&b); self.buf_len = 0; }
+        }
+        while data.len() >= 64 { self.blok(&data[..64]); data = &data[64..]; }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+    fn selesai(mut self) -> String {
+        let bit_len = self.total.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buf_len != 56 { self.update(&[0]); }
+        // update() ikut menambah total; panjang bit asli sudah disimpan di atas.
+        let mut len_bytes = [0u8; 8];
+        len_bytes.copy_from_slice(&bit_len.to_be_bytes());
+        // tulis manual agar tidak lewat update() lagi
+        self.buf[56..64].copy_from_slice(&len_bytes);
+        let b = self.buf; self.blok(&b);
+        self.h.iter().map(|x| format!("{:08x}", x)).collect()
+    }
+}
+fn sha256_file(p: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(p).ok()?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 { break; }
+        h.update(&buf[..n]);
+    }
+    Some(h.selesai())
+}
+fn sha256_valid(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/* HEAD content-length asli (0 bila server tidak memberi / gagal). */
+fn head_ukuran(url: &str) -> u64 {
+    let out = Command::new("curl")
+        .args(["-sI", "-L", "--max-time", "15", "-A", "AsterOS/0.1.1", url])
+        .output();
+    let out = match out { Ok(o) => o, Err(_) => return 0 };
+    let teks = String::from_utf8_lossy(&out.stdout);
+    let mut ukuran = 0u64;
+    for line in teks.lines() {
+        let l = line.trim().to_lowercase();
+        if let Some(v) = l.strip_prefix("content-length:") {
+            if let Ok(n) = v.trim().parse::<u64>() { ukuran = n; } // terakhir = final
+        }
+    }
+    ukuran
+}
+fn nama_berkas_aman(nama: &str) -> String {
+    let dasar = nama.rsplit(['\\', '/']).next().unwrap_or("unduhan").trim();
+    let bersih: String = dasar.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "._-+ ".contains(c) { c } else { '_' })
+        .collect();
+    let bersih = bersih.trim().trim_matches('.').to_string();
+    if bersih.is_empty() { "unduhan".into() } else { bersih }
+}
+fn stem_berkas(nama: &str) -> String {
+    let dasar = nama.rsplit(['\\', '/']).next().unwrap_or(nama);
+    match dasar.rfind('.') {
+        Some(i) if i > 0 => dasar[..i].to_string(),
+        _ => dasar.to_string(),
+    }
+}
+
+#[derive(Clone)]
+struct DlSpec {
+    id: String, tampil: String, jenis: String, url: String, total: u64,
+    sha256: Option<String>, package_id: Option<String>, versi: String,
+    dest: PathBuf, part: PathBuf, berkas: String, sumber: String, ikon: String, catatan: String,
+}
+struct DlJob {
+    spec: DlSpec, status: String, error: Option<String>,
+    kecepatan: u64, last_bytes: u64, last_at: Instant,
+    child: Option<Child>, dibatalkan: bool, generasi: u64,
+}
+fn job_terunduh(job: &DlJob) -> u64 {
+    if job.status == "selesai" {
+        return std::fs::metadata(&job.spec.dest).map(|m| m.len())
+            .unwrap_or(job.spec.total);
+    }
+    std::fs::metadata(&job.spec.part).map(|m| m.len()).unwrap_or(0)
+}
+fn sample_job(job: &mut DlJob) {
+    let bytes = job_terunduh(job);
+    let dt = job.last_at.elapsed().as_secs_f64();
+    if job.status == "mengunduh" && dt >= 0.25 {
+        let inst = if bytes >= job.last_bytes {
+            ((bytes - job.last_bytes) as f64 / dt) as u64
+        } else { 0 };
+        job.kecepatan = if job.kecepatan == 0 { inst }
+            else { (job.kecepatan * 2 + inst) / 3 };
+        job.last_bytes = bytes;
+        job.last_at = Instant::now();
+    }
+}
+fn job_json(job: &mut DlJob) -> Value {
+    sample_job(job);
+    let terunduh = job_terunduh(job);
+    let total = job.spec.total;
+    let persen = if total > 0 {
+        ((terunduh.min(total) as f64 * 1000.0 / total as f64).round() / 10.0).min(100.0)
+    } else if job.status == "selesai" { 100.0 } else { 0.0 };
+    let eta: Value = if job.status == "selesai" { json!(0) }
+        else if job.kecepatan > 0 && total > terunduh {
+            json!((total - terunduh) / job.kecepatan)
+        } else { Value::Null };
+    json!({
+        "id": job.spec.id, "nama": job.spec.tampil, "jenis": job.spec.jenis,
+        "status": job.status, "terunduh": terunduh, "total": total,
+        "persen": persen, "kecepatanBps": if job.status == "mengunduh" { job.kecepatan } else { 0 },
+        "etaDetik": eta,
+        "error": job.error.clone().map(Value::String).unwrap_or(Value::Null),
+        "berkas": job.spec.berkas,
+        "packageId": job.spec.package_id.clone().map(Value::String).unwrap_or(Value::Null),
+        "versi": job.spec.versi, "url": job.spec.url, "sumber": job.spec.sumber,
+        "catatan": job.spec.catatan,
+        "sha256": job.spec.sha256.clone().map(Value::String).unwrap_or(Value::Null),
+    })
+}
+fn set_job<F: FnOnce(&mut DlJob)>(app: &App, id: &str, gen: u64, f: F) -> bool {
+    let mut jobs = app.jobs.lock().unwrap();
+    if let Some(job) = jobs.iter_mut().find(|j| j.spec.id == id) {
+        if job.generasi != gen { return false; }
+        f(job);
+        return true;
+    }
+    false
+}
+fn job_gagal(app: &App, spec: &DlSpec, gen: u64, pesan: String) {
+    set_job(app, &spec.id, gen, |j| {
+        j.status = "gagal".into(); j.error = Some(pesan.clone()); j.kecepatan = 0;
+    });
+    add_notif(app, &format!("Unduhan gagal: {}", spec.tampil), &pesan, "unduhan");
+}
+fn job_selesai(app: &Arc<App>, spec: &DlSpec, gen: u64) {
+    // Cek generasi dulu agar cancel yang balapan tidak tertimpa selesai.
+    {
+        let jobs = app.jobs.lock().unwrap();
+        match jobs.iter().find(|j| j.spec.id == spec.id) {
+            Some(j) if j.generasi == gen && !j.dibatalkan => {}
+            _ => return,
+        }
+    }
+    let ukuran = std::fs::metadata(&spec.dest).map(|m| m.len()).unwrap_or(0);
+    let nama_file = spec.dest.file_name().map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let is_apk = nama_file.to_lowercase().ends_with(".apk");
+    if is_apk && spec.jenis != "update" {
+        let buf = std::fs::read(&spec.dest).unwrap_or_default();
+        let info = parse_apk(&buf);
+        if info["zipValid"] != json!(true) || info["manifest"] != json!(true) {
+            let _ = std::fs::remove_file(&spec.dest);
+            job_gagal(app, spec, gen,
+                "APK terunduh tidak valid (bukan zip/AndroidManifest); berkas dihapus, unduh ulang untuk mencoba lagi".into());
+            return;
+        }
+        let mut entry = json!({"nama": nama_file, "ukuran": ukuran,
+            "sumber": spec.sumber, "versi": spec.versi,
+            "status": "antre — siap dipasang ke Tinydroid", "info": info, "catatan": spec.catatan,
+            "ditambah": iso_now()});
+        if let Some(pid) = &spec.package_id { entry["packageId"] = json!(pid); }
+        queue_add(app, entry);
+        register_app(app, json!({
+            "id": spec.package_id.clone().unwrap_or_else(|| stem_berkas(&nama_file)),
+            "nama": spec.tampil, "jenis": "android",
+            "packageId": spec.package_id.clone().map(Value::String).unwrap_or(Value::Null),
+            "versi": spec.versi, "ukuran": ukuran, "ikon": spec.ikon,
+            "status": "antre — siap dipasang ke Tinydroid",
+            "sumber": spec.sumber, "berkas": spec.berkas, "url": spec.url, "catatan": spec.catatan,
+            "ditambah": iso_now()}));
+        add_notif(app, &format!("Unduhan selesai: {}", spec.tampil),
+            "APK asli terunduh, masuk antrean Tinydroid dan registry aplikasi.", "unduhan");
+    } else if spec.jenis == "update" {
+        add_notif(app, &format!("Update AsterOS terunduh: {}", nama_file),
+            "Berkas update siap dipasang dari Pengaturan > Update OS.", "update");
+    } else {
+        add_notif(app, &format!("Unduhan selesai: {}", spec.tampil),
+            &format!("Tersimpan di data/{}", spec.berkas), "unduhan");
+    }
+    set_job(app, &spec.id, gen, |j| {
+        j.status = "selesai".into(); j.error = None; j.kecepatan = 0;
+        if j.spec.total == 0 { j.spec.total = ukuran; }
+    });
+}
+/* Verifikasi sha256 (bila ada) lalu rename .part -> tujuan. */
+fn finalisasi_part(app: &Arc<App>, spec: &DlSpec, gen: u64) -> bool {
+    if let Some(sha) = &spec.sha256 {
+        match sha256_file(&spec.part) {
+            Some(h) if h.eq_ignore_ascii_case(sha) => {}
+            Some(h) => {
+                let _ = std::fs::remove_file(&spec.part);
+                job_gagal(app, spec, gen, format!(
+                    "sha256 tidak cocok (diharapkan {}, dapat {}); .part dihapus agar unduh ulang bersih",
+                    &sha[..12.min(sha.len())], &h[..12]));
+                return false;
+            }
+            None => { job_gagal(app, spec, gen, "gagal membaca berkas untuk verifikasi sha256".into()); return false; }
+        }
+    }
+    if let Some(d) = spec.dest.parent() { let _ = std::fs::create_dir_all(d); }
+    match std::fs::rename(&spec.part, &spec.dest) {
+        Ok(()) => { job_selesai(app, spec, gen); true }
+        Err(e) => { job_gagal(app, spec, gen, format!("rename .part gagal: {}", e)); false }
+    }
+}
+fn run_download(app: Arc<App>, spec: DlSpec, gen: u64) {
+    ensure_data(&app);
+    if let Some(d) = spec.dest.parent() { let _ = std::fs::create_dir_all(d); }
+    // Tujuan sudah lengkap (mis. microG pernah terunduh): jangan unduh ulang.
+    let dest_size = std::fs::metadata(&spec.dest).map(|m| m.len()).unwrap_or(0);
+    if spec.total > 0 && dest_size == spec.total {
+        let sha_ok = match &spec.sha256 {
+            Some(sha) => sha256_file(&spec.dest)
+                .map(|h| h.eq_ignore_ascii_case(sha)).unwrap_or(false),
+            None => true,
+        };
+        if sha_ok { job_selesai(&app, &spec, gen); return; }
+    }
+    let part_size = std::fs::metadata(&spec.part).map(|m| m.len()).unwrap_or(0);
+    if spec.total > 0 && part_size == spec.total {
+        finalisasi_part(&app, &spec, gen);
+        return;
+    }
+    if spec.total > 0 && part_size > spec.total {
+        let _ = std::fs::remove_file(&spec.part); // .part korup/lebih: mulai bersih
+    }
+    let child = Command::new("curl")
+        .args(["-sS", "-L", "-f", "-C", "-", "--connect-timeout", "15",
+               "-A", "AsterOS/0.1.1", "-o", &spec.part.to_string_lossy(), &spec.url])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => { job_gagal(&app, &spec, gen, format!("curl gagal jalan: {}", e)); return; }
+    };
+    let mut stderr = child.stderr.take();
+    let terpasang = set_job(&app, &spec.id, gen, |j| {
+        j.child = None; // child lama (bila ada) sudah dibunuh cancel
+    });
+    if !terpasang { let _ = child.kill(); return; }
+    // Simpan child ke job agar cancel bisa membunuhnya.
+    {
+        let mut jobs = app.jobs.lock().unwrap();
+        match jobs.iter_mut().find(|j| j.spec.id == spec.id) {
+            Some(j) if j.generasi == gen => { j.child = Some(child); }
+            _ => { let _ = child.kill(); return; }
+        }
+    }
+    let exit_ok;
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let mut jobs = app.jobs.lock().unwrap();
+        let job = match jobs.iter_mut().find(|j| j.spec.id == spec.id) {
+            Some(j) => j, None => return,
+        };
+        sample_job(job);
+        if job.generasi != gen { return; } // cancel/resume mengambil alih
+        match job.child.as_mut().map(|c| c.try_wait()) {
+            Some(Ok(Some(status))) => { exit_ok = status.success(); job.child = None; break; }
+            Some(Ok(None)) => continue,
+            _ => { exit_ok = false; job.child = None; break; }
+        }
+    }
+    let part_size = std::fs::metadata(&spec.part).map(|m| m.len()).unwrap_or(0);
+    if exit_ok || (spec.total > 0 && part_size == spec.total) {
+        // 416 dari resume berkas lengkap juga masuk sini lewat ukuran pas.
+        finalisasi_part(&app, &spec, gen);
+        return;
+    }
+    let mut pesan = String::new();
+    if let Some(mut se) = stderr.take() { let _ = se.read_to_string(&mut pesan); }
+    let pesan = pesan.trim().chars().take(300).collect::<String>();
+    job_gagal(&app, &spec, gen, if pesan.is_empty() {
+        "curl gagal (jaringan/server); .part dipertahankan, resume untuk melanjutkan".into()
+    } else { format!("{} (.part dipertahankan, resume untuk melanjutkan)", pesan) });
+}
+fn buat_job(app: &Arc<App>, mut spec: DlSpec) -> Value {
+    spec.id = format!("dl-{:x}-{:x}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        std::process::id());
+    // .part dibuat sejak job lahir: cancel sangat awal pun mempertahankannya.
+    if let Some(d) = spec.part.parent() { let _ = std::fs::create_dir_all(d); }
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(&spec.part);
+    let part_size = std::fs::metadata(&spec.part).map(|m| m.len()).unwrap_or(0);
+    let mut job = DlJob { spec: spec.clone(), status: "mengunduh".into(), error: None,
+        kecepatan: 0, last_bytes: part_size, last_at: Instant::now(),
+        child: None, dibatalkan: false, generasi: 1 };
+    let out = job_json(&mut job);
+    app.jobs.lock().unwrap().push(job);
+    let (app2, spec2) = (app.clone(), spec);
+    std::thread::spawn(move || run_download(app2, spec2, 1));
+    out
+}
+fn spec_dasar(app: &App, jenis: &str, nama_file: &str) -> (PathBuf, PathBuf, String) {
+    let sub = match jenis {
+        "fdroid" | "microg" | "aurora" | "fdroid-app" => "APK",
+        "update" => "updates",
+        _ => if nama_file.to_lowercase().ends_with(".apk") { "APK" } else { "Unduhan" },
+    };
+    let dest = app.data.join(sub).join(nama_file);
+    let part = app.data.join(sub).join(format!("{}.part", nama_file));
+    (dest, part, format!("{}/{}", sub, nama_file))
+}
+fn fdroid_meta(id: &str) -> R<(String, u64, String, u64)> {
+    // (versi, versionCode, url APK, ukuran HEAD)
+    let d = curl_fetch(&format!("https://f-droid.org/api/v1/packages/{}", id),
+        "GET", None, 4 * 1024 * 1024, true, 20)?;
+    if d.code >= 400 { return err(404, "paket tidak ditemukan di F-Droid"); }
+    let d: Value = serde_json::from_slice(&d.body)
+        .map_err(|_| ApiErr(502, "respons F-Droid bukan JSON".into()))?;
+    let svc = d["suggestedVersionCode"].as_u64().unwrap_or(0);
+    if svc == 0 { return err(404, "paket tidak ditemukan di F-Droid"); }
+    let v = d["packages"].as_array().and_then(|a| a.iter()
+        .find(|x| x["versionCode"].as_u64() == Some(svc)).or_else(|| a.first()))
+        .cloned().unwrap_or(json!({}));
+    let url = format!("https://f-droid.org/repo/{}_{}.apk", id, svc);
+    let ukuran = head_ukuran(&url);
+    Ok((v["versionName"].as_str().unwrap_or("").to_string(), svc, url, ukuran))
+}
+fn job_fdroid(app: &Arc<App>, jenis: &str, id: &str, tampil: Option<String>) -> R<Value> {
+    let (versi, svc, url, ukuran) = fdroid_meta(id)?;
+    let nama_file = format!("{}_{}.apk", id, svc);
+    let (dest, part, berkas) = spec_dasar(app, jenis, &nama_file);
+    Ok(buat_job(app, DlSpec {
+        id: String::new(),
+        tampil: tampil.filter(|t| !t.is_empty()).unwrap_or_else(|| id.to_string()),
+        jenis: jenis.into(), url, total: ukuran, sha256: None,
+        package_id: Some(id.to_string()), versi, dest, part, berkas,
+        sumber: match jenis {
+            "aurora" => "Aurora Store (F-Droid)".into(),
+            "fdroid-app" => "F-Droid resmi (f-droid.org)".into(),
+            _ => "F-Droid".into() },
+        ikon: format!("https://f-droid.org/repo/{}/en-US/icon.png", id),
+        catatan: "sha256 tidak disediakan API F-Droid v1 untuk paket ini (index repo penuh ~84 MB tidak diunduh hanya untuk hash); ukuran diverifikasi dari Content-Length dan APK diparse (zip/AndroidManifest) setelah unduh".into(),
+    }))
+}
+fn jobs_microg(app: &Arc<App>) -> R<Vec<Value>> {
+    let idx = curl_fetch("https://microg.org/fdroid/repo/index-v1.json",
+        "GET", None, 32 * 1024 * 1024, true, 30)?;
+    let idx: Value = serde_json::from_slice(&idx.body).unwrap_or(Value::Null);
+    if idx["packages"].is_null() {
+        return err(502, "indeks repo microG tidak terjangkau");
+    }
+    let tampil_map = [("com.google.android.gms", "microG GmsCore"),
+        ("com.google.android.gsf", "microG GsfProxy"),
+        ("com.android.vending", "microG FakeStore")];
+    let mut jobs = vec![];
+    for (id, tampil) in tampil_map {
+        let v = match idx["packages"][id].as_array().and_then(|a| a.first()) {
+            Some(v) => v.clone(), None => continue };
+        let nama_file = nama_berkas_aman(v["apkName"].as_str().unwrap_or(""));
+        if nama_file == "unduhan" { continue; }
+        let (dest, part, berkas) = spec_dasar(app, "microg", &nama_file);
+        let sha = v["hash"].as_str().filter(|h| sha256_valid(h)).map(|h| h.to_string());
+        jobs.push(buat_job(app, DlSpec {
+            id: String::new(), tampil: tampil.into(), jenis: "microg".into(),
+            url: format!("https://microg.org/fdroid/repo/{}", nama_file),
+            total: v["size"].as_u64().unwrap_or(0), sha256: sha,
+            package_id: Some(id.to_string()),
+            versi: v["versionName"].as_str().unwrap_or("").to_string(),
+            dest, part, berkas,
+            sumber: "microG (repo resmi microg.org)".into(), ikon: String::new(),
+            catatan: "sha256 dari index microG diverifikasi setelah unduh".into(),
+        }));
+    }
+    if jobs.is_empty() { return err(502, "indeks microG tidak memuat paket yang dikenal"); }
+    Ok(jobs)
+}
+fn buat_unduhan(app: &Arc<App>, b: &Value) -> R<Value> {
+    let jenis = b["jenis"].as_str().unwrap_or("");
+    let nama_in = b["nama"].as_str().unwrap_or("").trim().to_string();
+    match jenis {
+        "microg" => {
+            let jobs = jobs_microg(app)?;
+            Ok(json!({"ok": true, "job": jobs[0].clone(), "jobs": jobs}))
+        }
+        "fdroid" | "aurora" | "fdroid-app" => {
+            let id = if jenis == "fdroid-app" {
+                "org.fdroid.fdroid".to_string() // F-Droid ASLI, dibuka di Tinydroid
+            } else if jenis == "aurora" && b["packageId"].as_str().unwrap_or("").is_empty() {
+                "com.aurora.store".to_string()
+            } else { b["packageId"].as_str().unwrap_or("").to_string() };
+            if !valid_package_id(&id) { return err(400, "packageId tidak valid"); }
+            let tampil = if !nama_in.is_empty() && !nama_in.to_lowercase().ends_with(".apk") {
+                Some(nama_in)
+            } else if jenis == "fdroid-app" { Some("F-Droid".into()) } else { None };
+            let job = job_fdroid(app, jenis, &id, tampil)?;
+            Ok(json!({"ok": true, "job": job}))
+        }
+        "url" | "update" => {
+            let mut url = b["url"].as_str().unwrap_or("").trim().to_string();
+            let mut total = b["ukuran"].as_u64().unwrap_or(0);
+            let mut sha = b["sha256"].as_str().map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty());
+            let mut versi = b["versi"].as_str().unwrap_or("").to_string();
+            if jenis == "update" && url.is_empty() {
+                // {nama} saja: cari aset di rilis terbaru (cache dulu, lalu paksa).
+                if nama_in.is_empty() { return err(400, "isi nama aset update atau url"); }
+                let aset = cari_aset_update(app, &nama_in)?;
+                url = aset["url"].as_str().unwrap_or("").to_string();
+                total = aset["ukuran"].as_u64().unwrap_or(0);
+                sha = aset["sha256"].as_str().map(|s| s.to_string());
+                versi = aset["versi"].as_str().unwrap_or("").to_string();
+            }
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return err(400, "url harus http/https");
+            }
+            if let Some(s) = &sha {
+                if !sha256_valid(s) { return err(400, "sha256 harus 64 hex"); }
+            }
+            let dari_url = url.split(['?', '#']).next().unwrap_or("")
+                .rsplit('/').next().unwrap_or("unduhan").to_string();
+            let nama_file = if !nama_in.is_empty()
+                && (nama_in.contains('.') || jenis == "update") {
+                nama_berkas_aman(&nama_in)
+            } else { nama_berkas_aman(&pct_decode(&dari_url)) };
+            if total == 0 { total = head_ukuran(&url); }
+            let (dest, part, berkas) = spec_dasar(app, jenis, &nama_file);
+            let package_id = b["packageId"].as_str()
+                .filter(|s| valid_package_id(s)).map(|s| s.to_string());
+            let tampil = if !nama_in.is_empty() && !nama_in.contains('.') {
+                nama_in.clone() } else { nama_file.clone() };
+            let job = buat_job(app, DlSpec {
+                id: String::new(), tampil, jenis: jenis.into(), url, total,
+                sha256: sha.clone(), package_id, versi, dest, part, berkas,
+                sumber: if jenis == "update" { "Update OS (GitHub Releases)".into() }
+                    else { "unduhan URL".into() },
+                ikon: String::new(),
+                catatan: if sha.is_some() {
+                    "sha256 diverifikasi setelah unduh".into()
+                } else { "tanpa sha256: hanya ukuran Content-Length yang diverifikasi".into() },
+            });
+            Ok(json!({"ok": true, "job": job}))
+        }
+        _ => err(400, "jenis harus fdroid|fdroid-app|microg|aurora|update|url"),
+    }
+}
+
+/* ---------- registry aplikasi terinstall ---------- */
+fn registry_file(app: &App) -> PathBuf { app.data.join("installed-apps.json") }
+fn read_registry(app: &App) -> Vec<Value> {
+    read_json_file(&registry_file(app), json!({"apps": []}))["apps"]
+        .as_array().cloned().unwrap_or_default()
+}
+fn write_registry(app: &App, apps: &[Value]) {
+    ensure_data(app);
+    write_json_file(&registry_file(app), &json!({"apps": apps}));
+}
+fn normalisasi_app(mut a: Value) -> Value {
+    let get_s = |a: &Value, k: &str| a[k].as_str().unwrap_or("").to_string();
+    let id = get_s(&a, "id");
+    a["id"] = json!(id);
+    if a["nama"].as_str().unwrap_or("").is_empty() { a["nama"] = json!(id); }
+    if a["jenis"].as_str().unwrap_or("").is_empty() { a["jenis"] = json!("android"); }
+    if a.get("packageId").is_none() { a["packageId"] = Value::Null; }
+    if a.get("versi").is_none() { a["versi"] = json!(""); }
+    if a.get("ukuran").is_none() { a["ukuran"] = json!(0); }
+    if a.get("ikon").is_none() { a["ikon"] = json!(""); }
+    if a.get("status").is_none() { a["status"] = json!("terpasang"); }
+    if a.get("sumber").is_none() { a["sumber"] = json!(""); }
+    if a.get("berkas").is_none() { a["berkas"] = json!(""); }
+    if a.get("url").is_none() { a["url"] = json!(""); }
+    a
+}
+fn register_app(app: &App, entry: Value) {
+    let _g = app.registry_lock.lock().unwrap();
+    let entry = normalisasi_app(entry);
+    let mut apps = read_registry(app);
+    if let Some(i) = apps.iter().position(|x| x["id"] == entry["id"]) {
+        apps[i] = entry;
+    } else { apps.push(entry); }
+    write_registry(app, &apps);
+}
+fn installed_apps(app: &App) -> Vec<Value> {
+    let _g = app.registry_lock.lock().unwrap();
+    let mut registry = read_registry(app);
+    let mut berubah = false;
+    // Antrean APK lama -> auto-register ke registry persisten.
+    for q in read_queue(app) {
+        let nama_file = q["nama"].as_str().unwrap_or("").to_string();
+        if nama_file.is_empty() { continue; }
+        let pid = q["packageId"].as_str().map(|s| s.to_string());
+        let id = pid.clone().unwrap_or_else(|| stem_berkas(&nama_file));
+        let berkas = format!("APK/{}", nama_file);
+        let ukuran = std::fs::metadata(app.data.join("APK").join(&nama_file))
+            .map(|m| m.len()).unwrap_or_else(|_| q["ukuran"].as_u64().unwrap_or(0));
+        let entry = normalisasi_app(json!({
+            "id": id, "nama": pid.clone().unwrap_or_else(|| stem_berkas(&nama_file)),
+            "jenis": "android",
+            "packageId": pid.map(Value::String).unwrap_or(Value::Null),
+            "versi": q["versi"].as_str().unwrap_or(""), "ukuran": ukuran,
+            "ikon": if q["sumber"].as_str().unwrap_or("").contains("F-Droid") {
+                q["packageId"].as_str().map(|p|
+                    format!("https://f-droid.org/repo/{}/en-US/icon.png", p))
+                    .unwrap_or_default()
+            } else { String::new() },
+            "status": q["status"].as_str().unwrap_or("antre — siap dipasang ke Tinydroid"),
+            "sumber": q["sumber"].as_str().unwrap_or(""), "berkas": berkas,
+            "url": "", "ditambah": q["ditambah"].clone()}));
+        match registry.iter().position(|x| x["id"] == entry["id"]) {
+            Some(i) => {
+                if registry[i]["berkas"] != entry["berkas"] {
+                    // versi lain dari paket sama: registry ikut yang di antrean
+                    let nama_lama = registry[i]["nama"].clone();
+                    registry[i] = entry;
+                    if !nama_lama.as_str().unwrap_or("").is_empty() {
+                        registry[i]["nama"] = nama_lama;
+                    }
+                    berubah = true;
+                }
+            }
+            None => { registry.push(entry); berubah = true; }
+        }
+    }
+    if berubah { write_registry(app, &registry); }
+    let mut out: Vec<Value> = registry.into_iter().map(normalisasi_app).collect();
+    let ada = |out: &Vec<Value>, id: &str| out.iter().any(|x| x["id"].as_str() == Some(id));
+    // Web app persisten.
+    for w in read_webapps(app) {
+        let id = w["id"].as_str().unwrap_or("").to_string();
+        if id.is_empty() || ada(&out, &id) { continue; }
+        let url = w["url"].as_str().unwrap_or("");
+        let jenis = if url.starts_with("/artcraft/") || id.ends_with("-artcraft") {
+            "artcraft" } else { "web" };
+        out.push(normalisasi_app(json!({
+            "id": id, "nama": w["nama"].as_str().unwrap_or(""), "jenis": jenis,
+            "packageId": Value::Null, "versi": "", "ukuran": 0,
+            "ikon": w["ikon"].as_str().unwrap_or(""), "status": "terpasang",
+            "sumber": w["sumberUrl"].as_str().unwrap_or("web"),
+            "berkas": "", "url": url})));
+    }
+    // ArtCraft dari folder paket lokal bila ada.
+    for (slug, tampil) in [("wordcraft", "WordCraft (ArtCraft)"),
+        ("gridcraft", "GridCraft (ArtCraft)"), ("deckcraft", "DeckCraft (ArtCraft)")] {
+        let dasar = app.root.join("artcraft").join(format!("{}-web", slug));
+        let sub = std::fs::read_dir(&dasar).ok().and_then(|rd| rd.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|n| n.starts_with(&format!("{}-web-", slug))));
+        let sub = match sub { Some(s) => s, None => continue };
+        let versi = sub.strip_prefix(&format!("{}-web-", slug)).unwrap_or("").to_string();
+        let id = format!("{}-artcraft", slug);
+        let berkas = format!("artcraft/{}-web/{}", slug, sub);
+        let ukuran = dir_size(&dasar.join(&sub));
+        if let Some(i) = out.iter().position(|x| x["id"].as_str() == Some(&id)) {
+            if out[i]["versi"].as_str().unwrap_or("").is_empty() { out[i]["versi"] = json!(versi); }
+            if out[i]["ukuran"].as_u64().unwrap_or(0) == 0 { out[i]["ukuran"] = json!(ukuran); }
+            if out[i]["berkas"].as_str().unwrap_or("").is_empty() { out[i]["berkas"] = json!(berkas); }
+        } else {
+            out.push(normalisasi_app(json!({
+                "id": id, "nama": tampil, "jenis": "artcraft",
+                "packageId": Value::Null, "versi": versi, "ukuran": ukuran,
+                "ikon": "", "status": "terpasang",
+                "sumber": "ArtCraft (paket lokal)", "berkas": berkas,
+                "url": format!("/artcraft/{}/", slug)})));
+        }
+    }
+    // Paket Linux tersimpan (packages.json).
+    for pkg in saved_packages(app) {
+        let id = format!("linux:{}", pkg);
+        if ada(&out, &id) { continue; }
+        out.push(normalisasi_app(json!({
+            "id": id, "nama": pkg, "jenis": "linux", "packageId": Value::Null,
+            "versi": "", "ukuran": 0, "ikon": "",
+            "status": "tersimpan — dipasang ulang tiap boot",
+            "sumber": "Alpine (packages.json)", "berkas": "", "url": ""})));
+    }
+    out
+}
+fn hapus_installed(app: &App, id: &str) -> R<Value> {
+    let apps = installed_apps(app);
+    let target = apps.iter().find(|x| x["id"].as_str() == Some(id)).cloned()
+        .ok_or_else(|| ApiErr(404, format!("aplikasi tidak ditemukan: {}", id)))?;
+    let jenis = target["jenis"].as_str().unwrap_or("").to_string();
+    let berkas = target["berkas"].as_str().unwrap_or("").to_string();
+    let mut catatan = String::new();
+    {
+        let _g = app.registry_lock.lock().unwrap();
+        let registry: Vec<Value> = read_registry(app).into_iter()
+            .filter(|x| x["id"].as_str() != Some(id)).collect();
+        write_registry(app, &registry);
+        match jenis.as_str() {
+            "android" => {
+                let nama_file = berkas.rsplit('/').next().unwrap_or("").to_string();
+                if !nama_file.is_empty() {
+                    let _ = std::fs::remove_file(app.data.join("APK").join(&nama_file));
+                    let q: Vec<Value> = read_queue(app).into_iter()
+                        .filter(|x| x["nama"].as_str() != Some(&nama_file)).collect();
+                    write_queue(app, &q);
+                }
+            }
+            "web" | "artcraft" => {
+                let webapps: Vec<Value> = read_webapps(app).into_iter()
+                    .filter(|x| x["id"].as_str() != Some(id)).collect();
+                write_webapps(app, &webapps);
+                if jenis == "artcraft" {
+                    catatan = "entri webapp/registry dihapus; folder paket ArtCraft lokal tetap ada sehingga aplikasi bawaan ini muncul lagi di daftar".into();
+                }
+            }
+            "linux" => {
+                let pkg = id.strip_prefix("linux:").unwrap_or(id);
+                let pkgs: Vec<String> = saved_packages(app).into_iter()
+                    .filter(|x| x != pkg).collect();
+                ensure_data(app);
+                write_json_file(&app.data.join("packages.json"),
+                    &json!({"packages": pkgs}));
+                catatan = "paket dikeluarkan dari packages.json; guest yang sedang jalan baru berubah setelah boot ulang".into();
+            }
+            _ => {}
+        }
+    }
+    let mut out = json!({"ok": true, "dihapus": id, "apps": installed_apps(app)});
+    if !catatan.is_empty() { out["catatan"] = json!(catatan); }
+    Ok(out)
+}
+
+/* ---------- update OS (GitHub Releases) ---------- */
+fn semver_bagian(v: &str) -> Vec<u64> {
+    v.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or("")
+        .split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect()
+}
+fn ada_update_dari(terbaru: &str) -> bool {
+    let (a, b) = (semver_bagian(terbaru), semver_bagian(&versi_saat_ini()));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y { return x > y; }
+    }
+    false
+}
+struct CurlHeaders { code: u16, headers: String, body: Vec<u8> }
+fn curl_headers_fetch(url: &str, etag: Option<&str>) -> Result<CurlHeaders, String> {
+    let cap = format!("{}-{}", std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
+    let tmp_h = std::env::temp_dir().join(format!("aster-upd-h-{}", cap));
+    let tmp_b = std::env::temp_dir().join(format!("aster-upd-b-{}", cap));
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "-L", "--max-time", "20", "--max-filesize", "8388608",
+              "-D", &tmp_h.to_string_lossy(), "-o", &tmp_b.to_string_lossy(),
+              "-w", "%{http_code}", "-A", "AsterOS/0.1.1",
+              "-H", "Accept: application/vnd.github+json"]);
+    if let Some(e) = etag { cmd.args(["-H", &format!("If-None-Match: {}", e)]); }
+    cmd.arg(url);
+    let out = cmd.output().map_err(|e| format!("curl gagal jalan: {}", e))?;
+    let code: u16 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+    let headers = std::fs::read_to_string(&tmp_h).unwrap_or_default();
+    let body = std::fs::read(&tmp_b).unwrap_or_default();
+    let _ = std::fs::remove_file(&tmp_h);
+    let _ = std::fs::remove_file(&tmp_b);
+    if code == 0 {
+        return Err(format!("fetch gagal: {}",
+            String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect::<String>()));
+    }
+    Ok(CurlHeaders { code, headers, body })
+}
+fn etag_dari_headers(headers: &str) -> Option<String> {
+    let mut etag = None;
+    for line in headers.lines() {
+        let l = line.trim();
+        if l.to_lowercase().starts_with("etag:") {
+            etag = Some(l[5..].trim().to_string());
+        }
+    }
+    etag
+}
+fn atom_url_dari_api(api: &str) -> Option<String> {
+    // https://api.github.com/repos/<owner>/<repo>/releases/latest
+    let rest = api.strip_prefix("https://api.github.com/repos/")?;
+    let mut it = rest.split('/');
+    let (owner, repo) = (it.next()?, it.next()?);
+    if owner.is_empty() || repo.is_empty() { return None; }
+    Some(format!("https://github.com/{}/{}/releases.atom", owner, repo))
+}
+fn ambil_antara(teks: &str, awal: &str, akhir: &str) -> String {
+    match teks.find(awal) {
+        Some(i) => {
+            let rest = &teks[i + awal.len()..];
+            match rest.find(akhir) {
+                Some(j) => rest[..j].to_string(),
+                None => String::new(),
+            }
+        }
+        None => String::new(),
+    }
+}
+fn parse_atom(body: &str) -> Option<Value> {
+    let entry = ambil_antara(body, "<entry>", "</entry>");
+    if entry.is_empty() { return None; }
+    let link = ambil_antara(&entry, "href=\"", "\"");
+    let tag = link.rsplit("/tag/").next().unwrap_or("").trim().to_string();
+    let judul = decode_entitas(&strip_tags(&ambil_antara(&entry, "<title>", "</title>")));
+    let versi = if !tag.is_empty() { tag.trim_start_matches('v').to_string() }
+        else { judul.trim_start_matches('v').to_string() };
+    if versi.is_empty() { return None; }
+    let isi = ambil_antara(&entry, "<content", "</content>");
+    let isi = isi.splitn(2, '>').nth(1).unwrap_or("");
+    let catatan: String = decode_entitas(&strip_tags(isi)).chars().take(4000).collect();
+    Some(json!({"versiTerbaru": versi, "catatan": catatan, "aset": [],
+        "sumber": "atom", "dicekPada": iso_now()}))
+}
+fn hasil_update_json(hasil: &Value, dari_cache: bool, error: Option<String>) -> Value {
+    let terbaru = hasil["versiTerbaru"].as_str().unwrap_or("");
+    json!({
+        "versiSaatIni": versi_saat_ini(),
+        "versiTerbaru": if terbaru.is_empty() { Value::Null } else { json!(terbaru) },
+        "adaUpdate": !terbaru.is_empty() && ada_update_dari(terbaru),
+        "catatan": hasil["catatan"].as_str().unwrap_or(""),
+        "aset": hasil["aset"].clone(),
+        "dicekPada": hasil["dicekPada"].clone(),
+        "sumber": hasil["sumber"].clone(),
+        "dariCache": dari_cache,
+        "error": error.map(Value::String).unwrap_or(Value::Null),
+    })
+}
+fn update_check(app: &App, force: bool) -> Value {
+    ensure_data(app);
+    let api = std::env::var("ASTER_UPDATE_API").ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "https://api.github.com/repos/Ruselmi/asteros/releases/latest".into());
+    let cache_file = app.data.join("update-cache.json");
+    let cache = read_json_file(&cache_file, json!({}));
+    let cache_hasil = if cache["apiUrl"].as_str() == Some(&api)
+        && cache["hasil"]["versiTerbaru"].is_string() {
+        Some(cache["hasil"].clone()) } else { None };
+    let cache_umur = now_secs().saturating_sub(cache["dicekPadaUnix"].as_u64().unwrap_or(0));
+    if !force {
+        if let Some(hasil) = &cache_hasil {
+            if cache_umur < 6 * 3600 {
+                return hasil_update_json(hasil, true, None);
+            }
+        }
+    }
+    let etag = if cache["apiUrl"].as_str() == Some(&api) {
+        cache["etag"].as_str().map(|s| s.to_string()) } else { None };
+    let error_api: String;
+    match curl_headers_fetch(&api, etag.as_deref()) {
+        Ok(r) if r.code == 304 => {
+            if let Some(hasil) = &cache_hasil {
+                let mut hasil = hasil.clone();
+                hasil["dicekPada"] = json!(iso_now());
+                write_json_file(&cache_file, &json!({"etag": etag, "apiUrl": api,
+                    "dicekPadaUnix": now_secs(), "hasil": hasil}));
+                return hasil_update_json(&hasil, true, None);
+            }
+            error_api = "GitHub menjawab 304 tetapi cache lokal kosong".into();
+        }
+        Ok(r) if r.code < 400 => {
+            match serde_json::from_slice::<Value>(&r.body) {
+                Ok(d) => {
+                    let tag = d["tag_name"].as_str().unwrap_or("");
+                    if !tag.is_empty() {
+                        let aset: Vec<Value> = d["assets"].as_array()
+                            .cloned().unwrap_or_default().iter().map(|a| {
+                                let sha = a["digest"].as_str()
+                                    .and_then(|s| s.strip_prefix("sha256:"))
+                                    .filter(|s| sha256_valid(s))
+                                    .map(|s| json!(s.to_lowercase()))
+                                    .unwrap_or(Value::Null);
+                                json!({"nama": a["name"].as_str().unwrap_or(""),
+                                    "ukuran": a["size"].as_u64().unwrap_or(0),
+                                    "url": a["browser_download_url"].as_str().unwrap_or(""),
+                                    "sha256": sha})
+                            }).collect();
+                        let hasil = json!({
+                            "versiTerbaru": tag.trim_start_matches('v'),
+                            "catatan": d["body"].as_str().unwrap_or("")
+                                .chars().take(4000).collect::<String>(),
+                            "aset": aset, "sumber": "github-api",
+                            "dicekPada": iso_now()});
+                        write_json_file(&cache_file, &json!({
+                            "etag": etag_dari_headers(&r.headers), "apiUrl": api,
+                            "dicekPadaUnix": now_secs(), "hasil": hasil}));
+                        return hasil_update_json(&hasil, false, None);
+                    }
+                    error_api = "respons API update tanpa tag_name".into();
+                }
+                Err(_) => error_api = "respons API update bukan JSON".into(),
+            }
+        }
+        Ok(r) => error_api = format!("API update HTTP {}", r.code),
+        Err(e) => error_api = e,
+    }
+    // Fallback atom feed (mis. API 403 rate-limit), hanya untuk GitHub asli.
+    if let Some(atom) = atom_url_dari_api(&api) {
+        if let Ok(r) = curl_headers_fetch(&atom, None) {
+            if r.code < 400 {
+                if let Some(hasil) = parse_atom(&String::from_utf8_lossy(&r.body)) {
+                    write_json_file(&cache_file, &json!({"etag": Value::Null,
+                        "apiUrl": api, "dicekPadaUnix": now_secs(), "hasil": hasil}));
+                    return hasil_update_json(&hasil, false,
+                        Some(format!("{}; memakai atom feed (aset tidak tersedia di atom)", error_api)));
+                }
+            }
+        }
+    }
+    if let Some(hasil) = &cache_hasil {
+        return hasil_update_json(hasil, true,
+            Some(format!("cek update gagal ({}); menampilkan cache terakhir", error_api)));
+    }
+    json!({"versiSaatIni": versi_saat_ini(), "versiTerbaru": Value::Null,
+        "adaUpdate": false, "catatan": "", "aset": [],
+        "dicekPada": iso_now(), "sumber": Value::Null, "dariCache": false,
+        "error": error_api})
+}
+fn cari_aset_update(app: &App, nama: &str) -> R<Value> {
+    for force in [false, true] {
+        let hasil = update_check(app, force);
+        if let Some(a) = hasil["aset"].as_array().and_then(|arr| arr.iter()
+            .find(|a| a["nama"].as_str() == Some(nama))) {
+            let mut a = a.clone();
+            a["versi"] = hasil["versiTerbaru"].clone();
+            return Ok(a);
+        }
+        if hasil["error"].is_string() && !force { continue; }
+    }
+    err(404, format!("aset update tidak ditemukan di rilis terbaru: {}", nama))
+}
+fn update_install(app: &App, job_id: &str) -> R<Value> {
+    let (status, dest, berkas, tampil) = {
+        let jobs = app.jobs.lock().unwrap();
+        let job = jobs.iter().find(|j| j.spec.id == job_id)
+            .ok_or_else(|| ApiErr(404, "job update tidak ditemukan (backend restart?)".into()))?;
+        (job.status.clone(), job.spec.dest.clone(),
+         job.spec.berkas.clone(), job.spec.tampil.clone())
+    };
+    if status != "selesai" || !dest.exists() {
+        return err(409, format!("berkas update belum selesai diunduh (status {})", status));
+    }
+    let nama = dest.file_name().map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| tampil.clone());
+    let rendah = nama.to_lowercase();
+    if rendah.ends_with(".apk") {
+        return Ok(json!({"ok": true, "aksi": "apk", "berkas": berkas,
+            "catatan": "Buka berkas ini dengan installer Android untuk memasang update AsterOS; backend tidak memasang APK host secara diam-diam."}));
+    }
+    if rendah.ends_with(".exe") && rendah.contains("setup") {
+        #[cfg(windows)]
+        {
+            match Command::new(&dest).spawn() {
+                Ok(_) => return Ok(json!({"ok": true, "aksi": "setup", "berkas": berkas,
+                    "catatan": "Installer Windows dijalankan; ikuti jendela installer untuk menyelesaikan update."})),
+                Err(e) => return Ok(json!({"ok": false, "aksi": "setup", "berkas": berkas,
+                    "catatan": format!("Installer gagal dijalankan: {}; jalankan manual berkas ini.", e)})),
+            }
+        }
+        #[cfg(not(windows))]
+        return Ok(json!({"ok": false, "aksi": "manual", "berkas": berkas,
+            "catatan": "Ini installer Windows (Setup.exe) dan backend ini tidak berjalan di Windows, jadi tidak dijalankan di sini. Jalankan berkas ini di Windows untuk update."}));
+    }
+    if rendah.ends_with(".exe") && rendah.contains("portable") {
+        // Portable tidak bisa menimpa dirinya saat jalan: skrip .bat menunggu
+        // proses selesai, mengganti berkas, lalu menjalankan ulang.
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("asteros-backend"));
+        let bat = dest.with_file_name("pasang-update-portable.bat");
+        let isi = format!("@echo off\r\nrem Update portable AsterOS: tunggu backend berhenti, ganti, jalankan ulang.\r\ntimeout /t 3 /nobreak >nul\r\ncopy /Y \"{}\" \"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
+            dest.to_string_lossy(), exe.to_string_lossy(), exe.to_string_lossy());
+        let _ = std::fs::write(&bat, isi);
+        #[cfg(windows)]
+        {
+            match Command::new("cmd").args(["/C", &bat.to_string_lossy()]).spawn() {
+                Ok(_) => return Ok(json!({"ok": true, "aksi": "portable-bat", "berkas": berkas,
+                    "catatan": "Skrip pasang-update-portable.bat dijalankan: menunggu backend berhenti, mengganti berkas portable, lalu menjalankan ulang. Tutup AsterOS agar penggantian berjalan."})),
+                Err(e) => return Ok(json!({"ok": false, "aksi": "portable-bat", "berkas": berkas,
+                    "catatan": format!("Skrip .bat ditulis tetapi gagal dijalankan: {}", e)})),
+            }
+        }
+        #[cfg(not(windows))]
+        return Ok(json!({"ok": false, "aksi": "manual", "berkas": berkas,
+            "catatan": "Skrip pasang-update-portable.bat sudah ditulis di folder updates, tetapi backend ini tidak berjalan di Windows sehingga .bat tidak dijalankan di sini. Di Windows skrip itu menunggu, mengganti berkas portable, lalu menjalankan ulang."}));
+    }
+    Ok(json!({"ok": true, "aksi": "manual", "berkas": berkas,
+        "catatan": "Format berkas update ini tidak dipasang otomatis oleh backend; pasang manual dari berkas yang sudah terunduh."}))
+}
+
 /* ---------- router ---------- */
 struct Req {
     method: String,
@@ -1594,7 +2534,7 @@ fn mime_of(nama: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-fn route(app: &App, req: &Req) -> R<Resp> {
+fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
     let (m, p) = (req.method.as_str(), req.path.as_str());
     // Endpoint unkernel -> sidecar Node (lazy).
     let sidecar = matches!((m, p),
@@ -1646,6 +2586,17 @@ fn route(app: &App, req: &Req) -> R<Resp> {
                 .map_err(|e| ApiErr(500, e.to_string()))?;
             Ok((200, "text/html; charset=utf-8".into(), buf, vec![]))
         }
+        ("GET", "/api/health") => Ok(json_resp(200, json!({
+            "ok": true, "app": "asteros-backend", "versi": versi_saat_ini()}))),
+        ("GET", "/api/downloads") => {
+            let mut jobs = app.jobs.lock().unwrap();
+            let list: Vec<Value> = jobs.iter_mut().map(|j| job_json(j)).collect();
+            Ok(json_resp(200, json!({"jobs": list})))
+        }
+        ("GET", "/api/apps/installed") =>
+            Ok(json_resp(200, json!({"apps": installed_apps(app)}))),
+        ("GET", "/api/update/check") =>
+            Ok(json_resp(200, update_check(app, req.q("force") == "1"))),
         ("GET", "/api/status") => Ok(json_resp(200, status(app))),
         ("GET", "/api/containers") => Ok(json_resp(200, json!({
             "containers": containers(app), "jaringanLokal": jaringan_lokal(app)}))),
@@ -1820,10 +2771,12 @@ fn route(app: &App, req: &Req) -> R<Resp> {
             let v = d["packages"].as_array().and_then(|a| a.iter()
                 .find(|x| x["versionCode"].as_u64() == Some(svc))
                 .or_else(|| a.first())).cloned().unwrap_or(json!({}));
+            let url = format!("https://f-droid.org/repo/{}_{}.apk", id, svc);
             Ok(json_resp(200, json!({"packageId": id,
                 "versi": v["versionName"].as_str().unwrap_or(""),
-                "versionCode": svc,
-                "url": format!("https://f-droid.org/repo/{}_{}.apk", id, svc)})))
+                "versionCode": svc, "ukuran": head_ukuran(&url),
+                "ikon": format!("https://f-droid.org/repo/{}/en-US/icon.png", id),
+                "url": url})))
         }
         ("GET", "/api/search") => {
             let q = req.q("q").trim().to_lowercase();
@@ -1912,6 +2865,65 @@ fn route(app: &App, req: &Req) -> R<Resp> {
             let content = std::fs::read_to_string(&abs)
                 .map_err(|e| ApiErr(500, e.to_string()))?;
             Ok(json_resp(200, json!({"path": rel, "content": content, "ukuran": md.len()})))
+        }
+        ("POST", "/api/downloads") => {
+            let b = req.json()?;
+            Ok(json_resp(200, buat_unduhan(app, &b)?))
+        }
+        ("POST", "/api/downloads/cancel") => {
+            let b = req.json()?;
+            let id = b["id"].as_str().unwrap_or("").to_string();
+            let mut jobs = app.jobs.lock().unwrap();
+            let job = jobs.iter_mut().find(|j| j.spec.id == id)
+                .ok_or_else(|| ApiErr(404, "job tidak ditemukan".into()))?;
+            if job.status == "mengunduh" {
+                job.dibatalkan = true;
+                job.status = "dibatalkan".into();
+                job.kecepatan = 0;
+                job.generasi += 1;
+                if let Some(mut c) = job.child.take() {
+                    let _ = c.kill(); let _ = c.wait(); // reap, .part dipertahankan
+                }
+            }
+            Ok(json_resp(200, json!({"ok": true, "job": job_json(job)})))
+        }
+        ("POST", "/api/downloads/resume") => {
+            let b = req.json()?;
+            let id = b["id"].as_str().unwrap_or("").to_string();
+            let (spec, gen, out) = {
+                let mut jobs = app.jobs.lock().unwrap();
+                let job = jobs.iter_mut().find(|j| j.spec.id == id)
+                    .ok_or_else(|| ApiErr(404, "job tidak ditemukan".into()))?;
+                if job.status == "mengunduh" || job.status == "selesai" {
+                    return Ok(json_resp(200, json!({"ok": true, "job": job_json(job)})));
+                }
+                job.dibatalkan = false;
+                job.status = "mengunduh".into();
+                job.error = None;
+                job.child = None;
+                job.generasi += 1;
+                job.last_bytes = std::fs::metadata(&job.spec.part)
+                    .map(|m| m.len()).unwrap_or(0);
+                job.last_at = Instant::now();
+                (job.spec.clone(), job.generasi, job_json(job))
+            };
+            let app2 = app.clone();
+            std::thread::spawn(move || run_download(app2, spec, gen));
+            Ok(json_resp(200, json!({"ok": true, "job": out})))
+        }
+        ("POST", "/api/update/download") => {
+            let b = req.json()?;
+            let nama = b["nama"].as_str().unwrap_or("");
+            if nama.is_empty() { return err(400, "isi nama aset update"); }
+            let mut body = b.clone();
+            body["jenis"] = json!("update");
+            Ok(json_resp(200, buat_unduhan(app, &body)?))
+        }
+        ("POST", "/api/update/install") => {
+            let b = req.json()?;
+            let job_id = b["jobId"].as_str().unwrap_or("");
+            if job_id.is_empty() { return err(400, "isi jobId"); }
+            Ok(json_resp(200, update_install(app, job_id)?))
         }
         ("POST", "/api/game/optimize") => {
             let b = req.json()?;
@@ -2025,90 +3037,39 @@ fn route(app: &App, req: &Req) -> R<Resp> {
                 "ukuran": req.body.len(), "sumber": "sideload",
                 "status": "antre — siap dipasang ke Tinydroid", "info": info,
                 "ditambah": iso_now()}));
+            register_app(app, json!({
+                "id": stem_berkas(&nama), "nama": stem_berkas(&nama),
+                "jenis": "android", "packageId": Value::Null, "versi": "",
+                "ukuran": req.body.len(), "ikon": "",
+                "status": "antre — siap dipasang ke Tinydroid",
+                "sumber": "sideload", "berkas": format!("APK/{}", nama),
+                "url": "", "ditambah": iso_now()}));
             add_notif(app, &format!("APK {} masuk antrean", nama),
                 "Tersimpan persisten; pasang dari jendela Android.", "android");
             Ok(json_resp(200, json!({"ok": true, "nama": nama,
                 "ukuran": req.body.len(), "info": info, "antrean": antrean})))
         }
         ("POST", "/api/android/fdroid") => {
+            // Dulu sinkron memblokir sampai APK selesai; sekarang job async.
             let b = req.json()?;
             let id = b["packageId"].as_str().unwrap_or("");
             if !valid_package_id(id) { return err(400, "packageId tidak valid"); }
-            let meta = curl_fetch(&format!("https://f-droid.org/api/v1/packages/{}", id),
-                "GET", None, 4 * 1024 * 1024, true, 20)?;
-            let meta: Value = serde_json::from_slice(&meta.body).unwrap_or(Value::Null);
-            let svc = meta["suggestedVersionCode"].as_u64().unwrap_or(0);
-            if svc == 0 { return err(404, "paket tidak ditemukan di F-Droid"); }
-            let v = meta["packages"].as_array().and_then(|a| a.iter()
-                .find(|x| x["versionCode"].as_u64() == Some(svc))).cloned()
-                .unwrap_or(json!({}));
-            let apk = curl_fetch(&format!("https://f-droid.org/repo/{}_{}.apk", id, svc),
-                "GET", None, APK_MAX, true, 120)?;
-            if apk.code >= 400 {
-                return err(502, format!("unduhan APK F-Droid gagal: HTTP {}", apk.code));
-            }
-            ensure_data(app);
-            let nama = format!("{}_{}.apk", id, svc);
-            std::fs::write(app.data.join("APK").join(&nama), &apk.body)
-                .map_err(|e| ApiErr(500, e.to_string()))?;
-            let info = parse_apk(&apk.body);
-            let versi = v["versionName"].as_str().unwrap_or("").to_string();
-            let antrean = queue_add(app, json!({"nama": nama,
-                "ukuran": apk.body.len(), "sumber": "F-Droid", "packageId": id,
-                "versi": if versi.is_empty() { svc.to_string() } else { versi.clone() },
-                "status": "antre — siap dipasang ke Tinydroid", "info": info,
-                "ditambah": iso_now()}));
-            add_notif(app, &format!("Unduhan F-Droid selesai: {}", nama),
-                "APK asli terunduh dan masuk antrean install.", "fdroid");
-            Ok(json_resp(200, json!({"ok": true, "nama": nama,
-                "ukuran": apk.body.len(), "versi": versi, "info": info,
-                "antrean": antrean})))
+            let job = job_fdroid(app, "fdroid", id, None)?;
+            Ok(json_resp(200, json!({"ok": true, "job": job.clone(),
+                "nama": job["berkas"].as_str().unwrap_or("").rsplit('/').next().unwrap_or(""),
+                "versi": job["versi"], "ukuran": job["total"],
+                "antrean": read_queue(app)})))
         }
         ("POST", "/api/android/microg") => {
-            let idx = curl_fetch("https://microg.org/fdroid/repo/index-v1.json",
-                "GET", None, 32 * 1024 * 1024, true, 30)?;
-            let idx: Value = serde_json::from_slice(&idx.body).unwrap_or(Value::Null);
-            if idx["packages"].is_null() {
-                return err(502, "indeks repo microG tidak terjangkau");
-            }
-            ensure_data(app);
-            let mut berkas = vec![];
-            for id in ["com.google.android.gms", "com.google.android.gsf", "com.android.vending"] {
-                let v = match idx["packages"][id].as_array().and_then(|a| a.first()) {
-                    Some(v) => v.clone(), None => continue };
-                let nama = v["apkName"].as_str().unwrap_or("").to_string();
-                if nama.is_empty() { continue; }
-                let dest = app.data.join("APK").join(&nama);
-                let existing = std::fs::read(&dest).unwrap_or_default();
-                let buf = if !existing.is_empty()
-                    && existing.len() as u64 == v["size"].as_u64().unwrap_or(0) {
-                    existing
-                } else {
-                    let r = curl_fetch(
-                        &format!("https://microg.org/fdroid/repo/{}", nama),
-                        "GET", None, APK_MAX, true, 180)?;
-                    if r.code >= 400 {
-                        return err(502, format!(
-                            "unduhan microG gagal: HTTP {} {}", r.code, nama));
-                    }
-                    std::fs::write(&dest, &r.body)
-                        .map_err(|e| ApiErr(500, e.to_string()))?;
-                    r.body
-                };
-                queue_add(app, json!({"nama": nama, "ukuran": buf.len(),
-                    "sumber": "microG (repo resmi microg.org)", "packageId": id,
-                    "versi": v["versionName"],
-                    "status": "antre — siap dipasang ke Tinydroid (butuh signature spoofing agar berfungsi penuh)",
-                    "info": parse_apk(&buf), "ditambah": iso_now()}));
-                berkas.push(json!({"nama": nama, "packageId": id,
-                    "versi": v["versionName"], "ukuran": buf.len()}));
-            }
-            add_notif(app, "APK microG asli siap di antrean",
-                &format!("{} — pasang lewat jendela Android.",
-                    berkas.iter().filter_map(|b| b["nama"].as_str())
-                        .collect::<Vec<_>>().join(", ")), "microg");
-            Ok(json_resp(200, json!({"ok": true, "berkas": berkas,
-                "catatan": "microG terunduh asli; berfungsi penuh butuh signature spoofing di Tinydroid, Play Integrity tetap tidak lolos."})))
+            // 3 job async (gms/gsf/vending), bukan unduhan sinkron 180 dtk.
+            let jobs = jobs_microg(app)?;
+            let berkas: Vec<Value> = jobs.iter().map(|j| json!({
+                "nama": j["berkas"].as_str().unwrap_or("").rsplit('/').next().unwrap_or(""),
+                "packageId": j["packageId"], "versi": j["versi"],
+                "ukuran": j["total"]})).collect();
+            Ok(json_resp(200, json!({"ok": true, "jobs": jobs,
+                "job": jobs[0].clone(), "berkas": berkas,
+                "catatan": "microG diunduh sebagai job async; berfungsi penuh butuh signature spoofing di Tinydroid, Play Integrity tetap tidak lolos."})))
         }
         ("POST", "/api/flatpak/queue") => {
             let b = req.json()?;
@@ -2214,6 +3175,11 @@ fn route(app: &App, req: &Req) -> R<Resp> {
             if clean.is_empty() { return err(400, "path kosong"); }
             std::fs::create_dir_all(&abs).map_err(|e| ApiErr(500, e.to_string()))?;
             Ok(json_resp(200, json!({"ok": true, "path": clean})))
+        }
+        ("DELETE", "/api/apps/installed") => {
+            let id = req.q("id");
+            if id.is_empty() { return err(400, "isi ?id=<id aplikasi>"); }
+            Ok(json_resp(200, hapus_installed(app, &id)?))
         }
         ("DELETE", "/api/webapps") => {
             let id = req.q("id");
@@ -2439,6 +3405,8 @@ fn main() {
         }),
         ram_cache: Mutex::new((ram_awal, mode_awal)),
         containers_cache: Mutex::new(None),
+        jobs: Mutex::new(vec![]),
+        registry_lock: Mutex::new(()),
         mulai: Instant::now(),
     });
     ensure_data(&app);

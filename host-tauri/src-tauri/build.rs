@@ -27,6 +27,7 @@ fn main() {
         "aster_native_forward",
         "aster_native_reload",
         "aster_native_close",
+        "aster_restart_backend",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("gagal build tauri");

@@ -11,11 +11,19 @@ android {
         applicationId = "com.asteros.host"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
     }
     buildTypes {
         release { isMinifyEnabled = false }
+    }
+    packaging {
+        jniLibs {
+            // Backend Rust (libasteros-backend.so) harus diekstrak ke
+            // nativeLibraryDir supaya bisa dieksekusi sebagai proses;
+            // .so terkompres di dalam APK tidak bisa dijalankan.
+            useLegacyPackaging = true
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

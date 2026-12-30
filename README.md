@@ -19,9 +19,25 @@ terpisah untuk Windows. Paket opsional (Linux minimal, Tinydroid, office
 ArtCraft, Chromium/Servo, dev) tetap diunduh dari GitHub Releases saat
 dipilih, jadi EXE awal tetap kecil.
 
+Sejak host 0.1.1 backend dijalankan dengan verifikasi kesehatan
+(`/api/health`, identitas `asteros-backend`): bila port 8787 diduduki
+aplikasi lain, AsterOS memakai port bebas berikutnya (8788–8796)
+secara otomatis; backend yang mati di tengah jalan di-restart
+otomatis; catatan kegagalan ada di `backend.log` di folder data
+(`AsterOS-data\backend.log` untuk portable,
+`%LOCALAPPDATA%\AsterOS\backend.log` untuk versi terpasang). Bila
+backend tetap gagal, AsterOS menampilkan halaman error dengan tombol
+**Coba lagi** dan lokasi log — bukan halaman kosong.
+
 ### Android & Linux
 
-- `asteros-host-debug.apk` — host WebView Android (debug-signed, untuk uji).
+- `asteros-host-debug.apk` — host Android (debug-signed, untuk uji).
+  Sejak 0.1.1 APK membawa backend Rust asli (arm64) + shell tertanam:
+  backend jalan otomatis di HP, tidak perlu server di laptop. Bila
+  suatu build gagal membawa binary backend, APK menampilkan banner
+  "backend tidak tersedia" dan fitur backend tidak jalan (workflow
+  memberi peringatan). Log backend ada di folder data aplikasi
+  (`backend.log`).
 - `asteros-backend-linux-x86_64`, `asteros-installer-linux-x86_64` — Linux.
 
 ### Paket terkompresi (opsional, centang yang dibutuhkan saja)

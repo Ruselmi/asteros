@@ -1,1 +1,47 @@
-{"$schema":"../gen/schemas/desktop-schema.json","description":"Shell AsterOS (dari backend lokal) boleh memanggil command webview native. Webview halaman (browser) TIDAK diberi permission apa pun.","identifier":"default","permissions":["core:default","allow-aster-native-open","allow-aster-native-bounds","allow-aster-native-navigate","allow-aster-native-visible","allow-aster-native-back","allow-aster-native-forward","allow-aster-native-reload","allow-aster-native-close"],"remote":{"urls":["http://127.0.0.1:8787/*","http://localhost:8787/*"]},"webviews":["shell"],"windows":["main"]}
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Shell AsterOS (dari backend lokal, port 8787-8796) boleh memanggil command webview native + restart backend. Webview halaman (browser) TIDAK diberi permission apa pun.",
+  "identifier": "default",
+  "permissions": [
+    "core:default",
+    "allow-aster-native-open",
+    "allow-aster-native-bounds",
+    "allow-aster-native-navigate",
+    "allow-aster-native-visible",
+    "allow-aster-native-back",
+    "allow-aster-native-forward",
+    "allow-aster-native-reload",
+    "allow-aster-native-close",
+    "allow-aster-restart-backend"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8787/*",
+      "http://localhost:8787/*",
+      "http://127.0.0.1:8788/*",
+      "http://localhost:8788/*",
+      "http://127.0.0.1:8789/*",
+      "http://localhost:8789/*",
+      "http://127.0.0.1:8790/*",
+      "http://localhost:8790/*",
+      "http://127.0.0.1:8791/*",
+      "http://localhost:8791/*",
+      "http://127.0.0.1:8792/*",
+      "http://localhost:8792/*",
+      "http://127.0.0.1:8793/*",
+      "http://localhost:8793/*",
+      "http://127.0.0.1:8794/*",
+      "http://localhost:8794/*",
+      "http://127.0.0.1:8795/*",
+      "http://localhost:8795/*",
+      "http://127.0.0.1:8796/*",
+      "http://localhost:8796/*"
+    ]
+  },
+  "webviews": [
+    "shell"
+  ],
+  "windows": [
+    "main"
+  ]
+}

@@ -4,8 +4,9 @@
 // antrean serial, timeout + cap output; hanya bind 127.0.0.1, bukan shell host),
 // /api/files*: filesystem persisten bersama di ../data (path traversal ditolak).
 import { createServer, request as httpRequest } from "node:http";
-import { readFileSync } from "node:fs";
-import { readFile, readdir, stat, mkdir, writeFile, rm, realpath, rename, cp, access } from "node:fs/promises";
+import { request as httpsRequest } from "node:https";
+import { readFileSync, createReadStream, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFile, readdir, stat, mkdir, writeFile, rm, realpath, rename, cp, access, open } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { createHash } from "node:crypto";
@@ -534,7 +535,7 @@ async function evaluateRamAuto() {
 /* ---------- filesystem persisten bersama ---------- */
 async function ensureData() {
   await mkdir(dataDir, { recursive: true });
-  for (const d of ["Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video"])
+  for (const d of ["Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video", "updates"])
     await mkdir(join(dataDir, d), { recursive: true });
 }
 function safePath(rel) {
@@ -1485,6 +1486,594 @@ async function resolveWebapp(urlInput) {
     manifest: manifestUrl, sumberUrl: base };
 }
 
+/* ---------- versi / health / download manager / registry / update OS ----------
+   Paritas backend Rust: POST unduhan membuat job async (dulu sinkron
+   memblokir sampai 180 dtk), progress asli dari byte berkas .part,
+   resume lewat Range, selesai: verifikasi sha256 (crypto), rename,
+   parse APK, antrean Tinydroid + registry terinstall + notifikasi. */
+const versiSaatIni = () => process.env.ASTER_VERSION?.trim() || "0.1.1";
+const sha256Valid = s => /^[0-9a-fA-F]{64}$/.test(String(s || ""));
+async function sha256File(file) {
+  const h = createHash("sha256");
+  for await (const chunk of createReadStream(file)) h.update(chunk);
+  return h.digest("hex");
+}
+async function headUkuran(url) {
+  try {
+    const r = await fetch(url, { method: "HEAD", redirect: "follow",
+      headers: { "user-agent": "AsterOS/0.1.1" },
+      signal: AbortSignal.timeout(15000) });
+    const n = Number(r.headers.get("content-length")) || 0;
+    await r.body?.cancel().catch(() => {});
+    return n;
+  } catch { return 0; }
+}
+function namaBerkasAman(nama) {
+  const dasar = String(nama || "").split(/[\\/]/).pop().trim();
+  const bersih = dasar.replace(/[^A-Za-z0-9._\-+ ]/g, "_").trim().replace(/^\.+|\.+$/g, "");
+  return bersih || "unduhan";
+}
+const stemBerkas = nama => {
+  const dasar = String(nama || "").split(/[\\/]/).pop();
+  const i = dasar.lastIndexOf(".");
+  return i > 0 ? dasar.slice(0, i) : dasar;
+};
+const validPackageId = id => /^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(String(id || ""));
+const errKode = (code, msg) => Object.assign(new Error(msg), { code });
+const dlJobs = new Map();
+function jobTerunduh(job) {
+  try { return statSync(job.status === "selesai" ? job.dest : job.part).size; }
+  catch { return job.status === "selesai" ? job.total : 0; }
+}
+function sampleJob(job) {
+  const bytes = jobTerunduh(job);
+  const dt = (Date.now() - job.lastAt) / 1000;
+  if (job.status === "mengunduh" && dt >= 0.25) {
+    const inst = bytes >= job.lastBytes ? Math.floor((bytes - job.lastBytes) / dt) : 0;
+    job.kecepatan = job.kecepatan === 0 ? inst
+      : Math.floor((job.kecepatan * 2 + inst) / 3);
+    job.lastBytes = bytes; job.lastAt = Date.now();
+  }
+}
+function jobJson(job) {
+  sampleJob(job);
+  const terunduh = jobTerunduh(job), total = job.total;
+  const persen = total > 0
+    ? Math.min(100, Math.round(Math.min(terunduh, total) * 1000 / total) / 10)
+    : (job.status === "selesai" ? 100 : 0);
+  return { id: job.id, nama: job.tampil, jenis: job.jenis, status: job.status,
+    terunduh, total, persen,
+    kecepatanBps: job.status === "mengunduh" ? job.kecepatan : 0,
+    etaDetik: job.status === "selesai" ? 0
+      : (job.kecepatan > 0 && total > terunduh
+        ? Math.floor((total - terunduh) / job.kecepatan) : null),
+    error: job.error || null, berkas: job.berkas,
+    packageId: job.packageId || null, versi: job.versi,
+    url: job.url, sumber: job.sumber, catatan: job.catatan || "",
+    sha256: job.sha256 || null };
+}
+async function jobGagal(job, gen, pesan) {
+  if (job.generasi !== gen) return;
+  job.status = "gagal"; job.error = pesan; job.kecepatan = 0;
+  await addNotif(`Unduhan gagal: ${job.tampil}`, pesan, "unduhan").catch(() => {});
+}
+async function jobSelesai(job, gen) {
+  if (job.generasi !== gen || job.dibatalkan) return;
+  const ukuran = await stat(job.dest).then(st => st.size).catch(() => 0);
+  const namaFile = job.dest.split(sep).pop();
+  const isApk = /\.apk$/i.test(namaFile);
+  if (isApk && job.jenis !== "update") {
+    const buf = await readFile(job.dest).catch(() => Buffer.alloc(0));
+    const infoApk = parseApk(buf);
+    if (!infoApk.zipValid || !infoApk.manifest) {
+      await rm(job.dest, { force: true });
+      await jobGagal(job, gen,
+        "APK terunduh tidak valid (bukan zip/AndroidManifest); berkas dihapus, unduh ulang untuk mencoba lagi");
+      return;
+    }
+    await queueAdd({ nama: namaFile, ukuran, sumber: job.sumber,
+      ...(job.packageId ? { packageId: job.packageId } : {}),
+      versi: job.versi, status: "antre — siap dipasang ke Tinydroid",
+      info: infoApk, catatan: job.catatan || "", ditambah: new Date().toISOString() });
+    await registerApp({ id: job.packageId || stemBerkas(namaFile),
+      nama: job.tampil, jenis: "android", packageId: job.packageId || null,
+      versi: job.versi, ukuran, ikon: job.ikon || "",
+      status: "antre — siap dipasang ke Tinydroid", sumber: job.sumber,
+      berkas: job.berkas, url: job.url, catatan: job.catatan || "",
+      ditambah: new Date().toISOString() });
+    await addNotif(`Unduhan selesai: ${job.tampil}`,
+      "APK asli terunduh, masuk antrean Tinydroid dan registry aplikasi.",
+      "unduhan").catch(() => {});
+  } else if (job.jenis === "update") {
+    await addNotif(`Update AsterOS terunduh: ${namaFile}`,
+      "Berkas update siap dipasang dari Pengaturan > Update OS.",
+      "update").catch(() => {});
+  } else {
+    await addNotif(`Unduhan selesai: ${job.tampil}`,
+      `Tersimpan di data/${job.berkas}`, "unduhan").catch(() => {});
+  }
+  if (job.generasi !== gen) return;
+  if (!job.total) job.total = ukuran;
+  job.status = "selesai"; job.error = null; job.kecepatan = 0;
+}
+async function finalisasiPart(job, gen) {
+  if (job.sha256) {
+    const h = await sha256File(job.part).catch(() => null);
+    if (!h || h.toLowerCase() !== job.sha256.toLowerCase()) {
+      await rm(job.part, { force: true });
+      await jobGagal(job, gen,
+        `sha256 tidak cocok (diharapkan ${job.sha256.slice(0, 12)}, dapat ${String(h).slice(0, 12)}); .part dihapus agar unduh ulang bersih`);
+      return false;
+    }
+  }
+  await mkdir(dirname(job.dest), { recursive: true });
+  await rename(job.part, job.dest);
+  await jobSelesai(job, gen);
+  return true;
+}
+function bukaStream(job, gen, url, headers, redirectKe) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch { reject(new Error("url tidak valid")); return; }
+    const buat = u.protocol === "https:" ? httpsRequest : httpRequest;
+    const req = buat(u, { headers }, res => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode)
+          && res.headers.location && redirectKe < 5) {
+        res.resume();
+        resolve(bukaStream(job, gen,
+          new URL(res.headers.location, u).href, headers, redirectKe + 1));
+        return;
+      }
+      resolve({ status: res.statusCode, headers: res.headers, stream: res });
+    });
+    if (job.generasi === gen) job.req = req; // cancel = req.destroy()
+    req.on("error", reject);
+    req.end();
+  });
+}
+async function runDownload(job, gen) {
+  try {
+    await ensureData();
+    await mkdir(dirname(job.dest), { recursive: true });
+    const destSize = await stat(job.dest).then(st => st.size).catch(() => 0);
+    if (job.total > 0 && destSize === job.total) {
+      const shaOk = !job.sha256
+        || (await sha256File(job.dest).catch(() => "")) === job.sha256.toLowerCase();
+      if (shaOk) { await jobSelesai(job, gen); return; }
+    }
+    let offset = await stat(job.part).then(st => st.size).catch(() => 0);
+    if (job.total > 0 && offset === job.total) { await finalisasiPart(job, gen); return; }
+    if (job.total > 0 && offset > job.total) {
+      await rm(job.part, { force: true }); offset = 0;
+    }
+    if (job.generasi !== gen) return;
+    const headers = { "user-agent": "AsterOS/0.1.1" };
+    if (offset > 0) headers.range = `bytes=${offset}-`;
+    // Streaming http/https langsung (bukan fetch/undici): abort undici
+    // pernah men-crash proses (assert parser paused) saat cancel.
+    const r = await bukaStream(job, gen, job.url, headers, 0);
+    if (job.generasi !== gen) { r.stream.destroy(); return; }
+    if (r.status === 416 && job.total > 0 && offset === job.total) {
+      r.stream.resume();
+      await finalisasiPart(job, gen); return;
+    }
+    if (r.status < 200 || r.status >= 300) {
+      r.stream.resume();
+      throw new Error(`HTTP ${r.status} dari server unduhan`);
+    }
+    const append = offset > 0 && r.status === 206;
+    if (!append) offset = 0;
+    const cl = Number(r.headers["content-length"]) || 0;
+    if (cl > 0) job.total = append ? offset + cl : cl;
+    const handle = await open(job.part, append ? "a" : "w");
+    try {
+      for await (const chunk of r.stream) {
+        if (job.generasi !== gen) throw errKode(0, "dibatalkan");
+        await handle.write(chunk);
+      }
+    } finally { await handle.close().catch(() => {}); }
+    if (job.generasi !== gen) return;
+    const partSize = await stat(job.part).then(st => st.size).catch(() => 0);
+    if (job.total > 0 && partSize < job.total)
+      throw new Error(`unduhan terputus di ${partSize}/${job.total} byte`);
+    await finalisasiPart(job, gen);
+  } catch (e) {
+    if (job.generasi !== gen || job.dibatalkan) return;
+    await jobGagal(job, gen,
+      `${String(e.message || e).slice(0, 300)} (.part dipertahankan, resume untuk melanjutkan)`);
+  }
+}
+function buatJob(spec) {
+  const job = { ...spec, status: "mengunduh", error: null, kecepatan: 0,
+    lastBytes: 0, lastAt: Date.now(), req: null, dibatalkan: false,
+    generasi: 1,
+    id: "dl-" + Date.now().toString(16) + "-" + Math.random().toString(36).slice(2, 8) };
+  try { // .part dibuat sejak job lahir: cancel sangat awal pun mempertahankannya
+    mkdirSync(dirname(job.part), { recursive: true });
+    writeFileSync(job.part, "", { flag: "a" });
+    job.lastBytes = statSync(job.part).size;
+  } catch {}
+  dlJobs.set(job.id, job);
+  runDownload(job, 1).catch(() => {});
+  return jobJson(job);
+}
+function specDasar(jenis, namaFile) {
+  const sub = ["fdroid", "microg", "aurora", "fdroid-app"].includes(jenis) ? "APK"
+    : jenis === "update" ? "updates"
+    : (/\.apk$/i.test(namaFile) ? "APK" : "Unduhan");
+  return { dest: join(dataDir, sub, namaFile),
+    part: join(dataDir, sub, namaFile + ".part"), berkas: `${sub}/${namaFile}` };
+}
+async function fdroidMeta(id) {
+  const r = await fetch(`https://f-droid.org/api/v1/packages/${id}`);
+  if (!r.ok) throw errKode(404, "paket tidak ditemukan di F-Droid");
+  const d = await r.json().catch(() => null);
+  const svc = d?.suggestedVersionCode || 0;
+  if (!svc) throw errKode(404, "paket tidak ditemukan di F-Droid");
+  const v = (d.packages || []).find(x => x.versionCode === svc) || (d.packages || [])[0];
+  const url = `https://f-droid.org/repo/${id}_${svc}.apk`;
+  return { versi: v?.versionName || "", versionCode: svc, url,
+    ukuran: await headUkuran(url) };
+}
+async function jobFdroid(jenis, id, tampil) {
+  const meta = await fdroidMeta(id);
+  const namaFile = `${id}_${meta.versionCode}.apk`;
+  return buatJob({ tampil: tampil || id, jenis, url: meta.url,
+    total: meta.ukuran, sha256: null, packageId: id, versi: meta.versi,
+    ...specDasar(jenis, namaFile),
+    sumber: jenis === "aurora" ? "Aurora Store (F-Droid)"
+      : jenis === "fdroid-app" ? "F-Droid resmi (f-droid.org)" : "F-Droid",
+    ikon: `https://f-droid.org/repo/${id}/en-US/icon.png`,
+    catatan: "sha256 tidak disediakan API F-Droid v1 untuk paket ini (index repo penuh ~84 MB tidak diunduh hanya untuk hash); ukuran diverifikasi dari Content-Length dan APK diparse (zip/AndroidManifest) setelah unduh" });
+}
+async function jobsMicrog() {
+  const idx = await (await fetch("https://microg.org/fdroid/repo/index-v1.json"))
+    .json().catch(() => null);
+  if (!idx?.packages) throw errKode(502, "indeks repo microG tidak terjangkau");
+  const tampilMap = [["com.google.android.gms", "microG GmsCore"],
+    ["com.google.android.gsf", "microG GsfProxy"],
+    ["com.android.vending", "microG FakeStore"]];
+  const jobs = [];
+  for (const [id, tampil] of tampilMap) {
+    const v = (idx.packages[id] || [])[0];
+    if (!v?.apkName) continue;
+    const namaFile = namaBerkasAman(v.apkName);
+    jobs.push(buatJob({ tampil, jenis: "microg",
+      url: "https://microg.org/fdroid/repo/" + namaFile,
+      total: Number(v.size) || 0,
+      sha256: sha256Valid(v.hash) ? v.hash.toLowerCase() : null,
+      packageId: id, versi: v.versionName || "",
+      ...specDasar("microg", namaFile),
+      sumber: "microG (repo resmi microg.org)", ikon: "",
+      catatan: "sha256 dari index microG diverifikasi setelah unduh" }));
+  }
+  if (!jobs.length) throw errKode(502, "indeks microG tidak memuat paket yang dikenal");
+  return jobs;
+}
+async function buatUnduhan(b) {
+  const jenis = String(b?.jenis || "");
+  const namaIn = String(b?.nama || "").trim();
+  if (jenis === "microg") {
+    const jobs = await jobsMicrog();
+    return { ok: true, job: jobs[0], jobs };
+  }
+  if (jenis === "fdroid" || jenis === "aurora" || jenis === "fdroid-app") {
+    const id = jenis === "fdroid-app" ? "org.fdroid.fdroid"
+      : jenis === "aurora" && !b?.packageId
+      ? "com.aurora.store" : String(b?.packageId || "");
+    if (!validPackageId(id)) throw errKode(400, "packageId tidak valid");
+    const tampil = namaIn && !/\.apk$/i.test(namaIn) ? namaIn
+      : jenis === "fdroid-app" ? "F-Droid" : null;
+    return { ok: true, job: await jobFdroid(jenis, id, tampil) };
+  }
+  if (jenis === "url" || jenis === "update") {
+    let url = String(b?.url || "").trim();
+    let total = Number(b?.ukuran) || 0;
+    let sha = String(b?.sha256 || "").trim().toLowerCase() || null;
+    let versi = String(b?.versi || "");
+    if (jenis === "update" && !url) {
+      if (!namaIn) throw errKode(400, "isi nama aset update atau url");
+      const aset = await cariAsetUpdate(namaIn);
+      url = aset.url; total = Number(aset.ukuran) || 0;
+      sha = aset.sha256 || null; versi = aset.versi || "";
+    }
+    if (!/^https?:\/\//.test(url)) throw errKode(400, "url harus http/https");
+    if (sha && !sha256Valid(sha)) throw errKode(400, "sha256 harus 64 hex");
+    const dariUrl = url.split(/[?#]/)[0].split("/").pop() || "unduhan";
+    let namaFile;
+    if (namaIn && (namaIn.includes(".") || jenis === "update"))
+      namaFile = namaBerkasAman(namaIn);
+    else { try { namaFile = namaBerkasAman(decodeURIComponent(dariUrl)); }
+      catch { namaFile = namaBerkasAman(dariUrl); } }
+    if (!total) total = await headUkuran(url);
+    const job = buatJob({
+      tampil: namaIn && !namaIn.includes(".") ? namaIn : namaFile,
+      jenis, url, total, sha256: sha,
+      packageId: validPackageId(b?.packageId) ? b.packageId : null,
+      versi, ...specDasar(jenis, namaFile),
+      sumber: jenis === "update" ? "Update OS (GitHub Releases)" : "unduhan URL",
+      ikon: "",
+      catatan: sha ? "sha256 diverifikasi setelah unduh"
+        : "tanpa sha256: hanya ukuran Content-Length yang diverifikasi" });
+    return { ok: true, job };
+  }
+  throw errKode(400, "jenis harus fdroid|fdroid-app|microg|aurora|update|url");
+}
+/* ---------- registry aplikasi terinstall ---------- */
+const registryFile = join(dataDir, "installed-apps.json");
+let registryChain = Promise.resolve();
+function withRegistry(fn) {
+  const run = registryChain.then(fn, fn);
+  registryChain = run.catch(() => {});
+  return run;
+}
+async function readRegistry() {
+  const d = await readJsonFile(registryFile, { apps: [] });
+  return Array.isArray(d.apps) ? d.apps : [];
+}
+async function writeRegistry(apps) {
+  await ensureData();
+  await writeFile(registryFile, JSON.stringify({ apps }, null, 2), "utf8");
+}
+function normalisasiApp(a) {
+  return { id: String(a.id || ""), nama: a.nama || String(a.id || ""),
+    jenis: a.jenis || "android", packageId: a.packageId ?? null,
+    versi: a.versi || "", ukuran: Number(a.ukuran) || 0, ikon: a.ikon || "",
+    status: a.status || "terpasang", sumber: a.sumber || "",
+    berkas: a.berkas || "", url: a.url || "",
+    ...(a.ditambah ? { ditambah: a.ditambah } : {}),
+    ...(a.catatan ? { catatan: a.catatan } : {}) };
+}
+function registerApp(entry) {
+  return withRegistry(async () => {
+    const e = normalisasiApp(entry);
+    const apps = await readRegistry();
+    const i = apps.findIndex(x => x.id === e.id);
+    if (i >= 0) apps[i] = e; else apps.push(e);
+    await writeRegistry(apps);
+  });
+}
+function installedApps() {
+  return withRegistry(async () => {
+    let registry = await readRegistry();
+    let berubah = false;
+    for (const q of await readQueue()) {
+      if (!q.nama) continue;
+      const id = q.packageId || stemBerkas(q.nama);
+      const berkas = "APK/" + q.nama;
+      const ukuran = await stat(join(dataDir, "APK", q.nama))
+        .then(st => st.size).catch(() => Number(q.ukuran) || 0);
+      const entry = normalisasiApp({ id, nama: q.packageId || stemBerkas(q.nama),
+        jenis: "android", packageId: q.packageId || null, versi: q.versi || "",
+        ukuran,
+        ikon: String(q.sumber || "").includes("F-Droid") && q.packageId
+          ? `https://f-droid.org/repo/${q.packageId}/en-US/icon.png` : "",
+        status: q.status || "antre — siap dipasang ke Tinydroid",
+        sumber: q.sumber || "", berkas, url: "", ditambah: q.ditambah });
+      const i = registry.findIndex(x => x.id === id);
+      if (i >= 0) {
+        if (registry[i].berkas !== berkas) {
+          const namaLama = registry[i].nama;
+          registry[i] = { ...entry, nama: namaLama || entry.nama };
+          berubah = true;
+        }
+      } else { registry.push(entry); berubah = true; }
+    }
+    if (berubah) await writeRegistry(registry);
+    const out = registry.map(normalisasiApp);
+    const ada = id => out.some(x => x.id === id);
+    for (const w of await readWebapps()) {
+      if (!w.id || ada(w.id)) continue;
+      const jenis = String(w.url || "").startsWith("/artcraft/")
+        || String(w.id).endsWith("-artcraft") ? "artcraft" : "web";
+      out.push(normalisasiApp({ id: w.id, nama: w.nama || "", jenis,
+        packageId: null, versi: "", ukuran: 0, ikon: w.ikon || "",
+        status: "terpasang", sumber: w.sumberUrl || "web",
+        berkas: "", url: w.url || "" }));
+    }
+    for (const [slug, tampil] of [["wordcraft", "WordCraft (ArtCraft)"],
+        ["gridcraft", "GridCraft (ArtCraft)"], ["deckcraft", "DeckCraft (ArtCraft)"]]) {
+      const dasar = join(root, "artcraft", slug + "-web");
+      let sub = null;
+      try { sub = (await readdir(dasar)).find(n => n.startsWith(slug + "-web-")); }
+      catch {}
+      if (!sub) continue;
+      const versi = sub.slice((slug + "-web-").length);
+      const id = slug + "-artcraft";
+      const berkas = `artcraft/${slug}-web/${sub}`;
+      const ukuran = await dirSize(join(dasar, sub)).catch(() => 0);
+      const i = out.findIndex(x => x.id === id);
+      if (i >= 0) {
+        if (!out[i].versi) out[i].versi = versi;
+        if (!out[i].ukuran) out[i].ukuran = ukuran;
+        if (!out[i].berkas) out[i].berkas = berkas;
+      } else out.push(normalisasiApp({ id, nama: tampil, jenis: "artcraft",
+        packageId: null, versi, ukuran, ikon: "", status: "terpasang",
+        sumber: "ArtCraft (paket lokal)", berkas, url: `/artcraft/${slug}/` }));
+    }
+    for (const pkg of await savedPackages()) {
+      const id = "linux:" + pkg;
+      if (ada(id)) continue;
+      out.push(normalisasiApp({ id, nama: pkg, jenis: "linux",
+        packageId: null, versi: "", ukuran: 0, ikon: "",
+        status: "tersimpan — dipasang ulang tiap boot",
+        sumber: "Alpine (packages.json)", berkas: "", url: "" }));
+    }
+    return out;
+  });
+}
+async function hapusInstalled(id) {
+  const apps = await installedApps();
+  const target = apps.find(x => x.id === id);
+  if (!target) throw errKode(404, "aplikasi tidak ditemukan: " + id);
+  let catatan = "";
+  await withRegistry(async () => {
+    await writeRegistry((await readRegistry()).filter(x => x.id !== id));
+    if (target.jenis === "android") {
+      const namaFile = String(target.berkas || "").split("/").pop();
+      if (namaFile) {
+        await rm(join(dataDir, "APK", namaFile), { force: true });
+        await writeQueue((await readQueue()).filter(x => x.nama !== namaFile));
+      }
+    } else if (target.jenis === "web" || target.jenis === "artcraft") {
+      await writeWebapps((await readWebapps()).filter(x => x.id !== id));
+      if (target.jenis === "artcraft")
+        catatan = "entri webapp/registry dihapus; folder paket ArtCraft lokal tetap ada sehingga aplikasi bawaan ini muncul lagi di daftar";
+    } else if (target.jenis === "linux") {
+      const pkg = id.replace(/^linux:/, "");
+      await ensureData();
+      await writeFile(savedPkgsFile, JSON.stringify(
+        { packages: (await savedPackages()).filter(x => x !== pkg) }, null, 2), "utf8");
+      catatan = "paket dikeluarkan dari packages.json; guest yang sedang jalan baru berubah setelah boot ulang";
+    }
+  });
+  return { ok: true, dihapus: id, apps: await installedApps(),
+    ...(catatan ? { catatan } : {}) };
+}
+/* ---------- update OS (GitHub Releases) ---------- */
+const semverBagian = v => String(v || "").trim().replace(/^v/, "")
+  .split(/[-+]/)[0].split(".").map(x => parseInt(x, 10) || 0);
+function adaUpdateDari(terbaru) {
+  const a = semverBagian(terbaru), b = semverBagian(versiSaatIni());
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+function hasilUpdateJson(hasil, dariCache, error) {
+  return { versiSaatIni: versiSaatIni(),
+    versiTerbaru: hasil.versiTerbaru || null,
+    adaUpdate: !!hasil.versiTerbaru && adaUpdateDari(hasil.versiTerbaru),
+    catatan: hasil.catatan || "", aset: hasil.aset || [],
+    dicekPada: hasil.dicekPada || null, sumber: hasil.sumber || null,
+    dariCache, error: error || null };
+}
+const stripTags = s => String(s || "").replace(/<[^>]*>/g, " ")
+  .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+  .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+  .replace(/\s+/g, " ").trim();
+function parseAtom(body) {
+  const entry = (String(body).match(/<entry>([\s\S]*?)<\/entry>/) || [])[1];
+  if (!entry) return null;
+  const link = (entry.match(/href="([^"]+)"/) || [])[1] || "";
+  const tag = link.split("/tag/").pop() || "";
+  const judul = stripTags((entry.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "");
+  const versi = (tag && tag !== link ? tag : judul).replace(/^v/, "").trim();
+  if (!versi) return null;
+  const isi = (entry.match(/<content[^>]*>([\s\S]*?)<\/content>/) || [])[1] || "";
+  return { versiTerbaru: versi, catatan: stripTags(isi).slice(0, 4000),
+    aset: [], sumber: "atom", dicekPada: new Date().toISOString() };
+}
+async function updateCheck(force) {
+  await ensureData();
+  const api = process.env.ASTER_UPDATE_API?.trim()
+    || "https://api.github.com/repos/Ruselmi/asteros/releases/latest";
+  const cacheFile = join(dataDir, "update-cache.json");
+  const cache = await readJsonFile(cacheFile, {});
+  const cacheHasil = cache.apiUrl === api && cache.hasil?.versiTerbaru
+    ? cache.hasil : null;
+  const umur = Math.floor(Date.now() / 1000) - (Number(cache.dicekPadaUnix) || 0);
+  if (!force && cacheHasil && umur < 6 * 3600)
+    return hasilUpdateJson(cacheHasil, true, null);
+  let errorApi = "";
+  try {
+    const headers = { "user-agent": "AsterOS/0.1.1",
+      accept: "application/vnd.github+json" };
+    if (cache.apiUrl === api && cache.etag) headers["if-none-match"] = cache.etag;
+    const r = await fetch(api, { headers, signal: AbortSignal.timeout(20000) });
+    if (r.status === 304 && cacheHasil) {
+      const hasil = { ...cacheHasil, dicekPada: new Date().toISOString() };
+      await writeFile(cacheFile, JSON.stringify({ etag: cache.etag, apiUrl: api,
+        dicekPadaUnix: Math.floor(Date.now() / 1000), hasil }, null, 2), "utf8");
+      return hasilUpdateJson(hasil, true, null);
+    }
+    if (r.ok) {
+      const d = await r.json().catch(() => null);
+      if (d?.tag_name) {
+        const hasil = { versiTerbaru: String(d.tag_name).replace(/^v/, ""),
+          catatan: String(d.body || "").slice(0, 4000),
+          aset: (d.assets || []).map(a => ({
+            nama: a.name || "", ukuran: Number(a.size) || 0,
+            url: a.browser_download_url || "",
+            sha256: /^sha256:[0-9a-fA-F]{64}$/.test(a.digest || "")
+              ? a.digest.slice(7).toLowerCase() : null })),
+          sumber: "github-api", dicekPada: new Date().toISOString() };
+        await writeFile(cacheFile, JSON.stringify(
+          { etag: r.headers.get("etag"), apiUrl: api,
+            dicekPadaUnix: Math.floor(Date.now() / 1000), hasil }, null, 2), "utf8");
+        return hasilUpdateJson(hasil, false, null);
+      }
+      errorApi = "respons API update tanpa tag_name";
+    } else errorApi = "API update HTTP " + r.status;
+  } catch (e) { errorApi = "fetch gagal: " + String(e.message || e).slice(0, 200); }
+  const m = api.match(/^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\//);
+  if (m) {
+    try {
+      const r = await fetch(`https://github.com/${m[1]}/${m[2]}/releases.atom`,
+        { headers: { "user-agent": "AsterOS/0.1.1" },
+          signal: AbortSignal.timeout(20000) });
+      if (r.ok) {
+        const hasil = parseAtom(await r.text());
+        if (hasil) {
+          await writeFile(cacheFile, JSON.stringify({ etag: null, apiUrl: api,
+            dicekPadaUnix: Math.floor(Date.now() / 1000), hasil }, null, 2), "utf8");
+          return hasilUpdateJson(hasil, false,
+            `${errorApi}; memakai atom feed (aset tidak tersedia di atom)`);
+        }
+      }
+    } catch {}
+  }
+  if (cacheHasil)
+    return hasilUpdateJson(cacheHasil, true,
+      `cek update gagal (${errorApi}); menampilkan cache terakhir`);
+  return { versiSaatIni: versiSaatIni(), versiTerbaru: null, adaUpdate: false,
+    catatan: "", aset: [], dicekPada: new Date().toISOString(),
+    sumber: null, dariCache: false, error: errorApi };
+}
+async function cariAsetUpdate(nama) {
+  for (const force of [false, true]) {
+    const hasil = await updateCheck(force);
+    const a = (hasil.aset || []).find(x => x.nama === nama);
+    if (a) return { ...a, versi: hasil.versiTerbaru || "" };
+  }
+  throw errKode(404, "aset update tidak ditemukan di rilis terbaru: " + nama);
+}
+async function updateInstall(jobId) {
+  const job = dlJobs.get(jobId);
+  if (!job) throw errKode(404, "job update tidak ditemukan (backend restart?)");
+  const ada = await stat(job.dest).then(() => true).catch(() => false);
+  if (job.status !== "selesai" || !ada)
+    throw errKode(409, `berkas update belum selesai diunduh (status ${job.status})`);
+  const nama = job.dest.split(sep).pop(), rendah = nama.toLowerCase();
+  if (rendah.endsWith(".apk"))
+    return { ok: true, aksi: "apk", berkas: job.berkas,
+      catatan: "Buka berkas ini dengan installer Android untuk memasang update AsterOS; backend tidak memasang APK host secara diam-diam." };
+  if (rendah.endsWith(".exe") && rendah.includes("setup")) {
+    if (process.platform !== "win32")
+      return { ok: false, aksi: "manual", berkas: job.berkas,
+        catatan: "Ini installer Windows (Setup.exe) dan backend ini tidak berjalan di Windows, jadi tidak dijalankan di sini. Jalankan berkas ini di Windows untuk update." };
+    spawn(job.dest, [], { detached: true, stdio: "ignore" }).unref();
+    return { ok: true, aksi: "setup", berkas: job.berkas,
+      catatan: "Installer Windows dijalankan; ikuti jendela installer untuk menyelesaikan update." };
+  }
+  if (rendah.endsWith(".exe") && rendah.includes("portable")) {
+    const exe = process.execPath;
+    const bat = join(dirname(job.dest), "pasang-update-portable.bat");
+    await writeFile(bat,
+      "@echo off\r\nrem Update portable AsterOS: tunggu backend berhenti, ganti, jalankan ulang.\r\n"
+      + "timeout /t 3 /nobreak >nul\r\n"
+      + `copy /Y "${job.dest}" "${exe}"\r\nstart "" "${exe}"\r\ndel "%~f0"\r\n`, "utf8");
+    if (process.platform !== "win32")
+      return { ok: false, aksi: "manual", berkas: job.berkas,
+        catatan: "Skrip pasang-update-portable.bat sudah ditulis di folder updates, tetapi backend ini tidak berjalan di Windows sehingga .bat tidak dijalankan di sini. Di Windows skrip itu menunggu, mengganti berkas portable, lalu menjalankan ulang." };
+    spawn("cmd", ["/C", bat], { detached: true, stdio: "ignore" }).unref();
+    return { ok: true, aksi: "portable-bat", berkas: job.berkas,
+      catatan: "Skrip pasang-update-portable.bat dijalankan: menunggu backend berhenti, mengganti berkas portable, lalu menjalankan ulang. Tutup AsterOS agar penggantian berjalan." };
+  }
+  return { ok: true, aksi: "manual", berkas: job.berkas,
+    catatan: "Format berkas update ini tidak dipasang otomatis oleh backend; pasang manual dari berkas yang sudah terunduh." };
+}
+
 const escAttr = s => String(s).replace(/"/g, "&quot;");
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
@@ -1522,6 +2111,14 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/monitor/live") return json(200, await monitorLive());
       if (url.pathname === "/api/os/settings") return json(200, await osSettingsStatus());
       if (url.pathname === "/api/ram/adaptive") return json(200, await ramStatus());
+      if (url.pathname === "/api/health")
+        return json(200, { ok: true, app: "asteros-backend", versi: versiSaatIni() });
+      if (url.pathname === "/api/downloads")
+        return json(200, { jobs: [...dlJobs.values()].map(jobJson) });
+      if (url.pathname === "/api/apps/installed")
+        return json(200, { apps: await installedApps() });
+      if (url.pathname === "/api/update/check")
+        return json(200, await updateCheck(url.searchParams.get("force") === "1"));
       if (url.pathname === "/api/webapps") return json(200, { webapps: await readWebapps() });
       if (url.pathname === "/api/status") return json(200, await status());
       if (url.pathname === "/api/containers")
@@ -1691,8 +2288,10 @@ if (url.pathname === "/api/flatpak/icon") {
         if (!r.ok) return json(404, { error: "paket tidak ditemukan di F-Droid" });
         const d = await r.json();
         const v = (d.packages || []).find(x => x.versionCode === d.suggestedVersionCode) || (d.packages || [])[0];
-        return json(200, { packageId: id, versi: v?.versionName || "", versionCode: d.suggestedVersionCode,
-          url: `https://f-droid.org/repo/${id}_${d.suggestedVersionCode}.apk` });
+        const apkUrl = `https://f-droid.org/repo/${id}_${d.suggestedVersionCode}.apk`;
+        return json(200, { packageId: id, versi: v?.versionName || "",
+          versionCode: d.suggestedVersionCode, ukuran: await headUkuran(apkUrl),
+          ikon: `https://f-droid.org/repo/${id}/en-US/icon.png`, url: apkUrl });
       }
       if (url.pathname.startsWith("/api/state/")) {
         const name = url.pathname.slice("/api/state/".length);
@@ -1808,6 +2407,42 @@ if (url.pathname === "/api/flatpak/icon") {
       const sess = ptySessions.get(String(id));
       if (sess) { try { await sess.pty.close(); } catch {} ptySessions.delete(sess.id); }
       return json(200, { ok: true });
+    }
+    if (req.method === "POST" && url.pathname === "/api/downloads")
+      return json(200, await buatUnduhan(await readJson(req)));
+    if (req.method === "POST" && url.pathname === "/api/downloads/cancel") {
+      const { id } = await readJson(req);
+      const job = dlJobs.get(String(id || ""));
+      if (!job) return json(404, { error: "job tidak ditemukan" });
+      if (job.status === "mengunduh") {
+        job.dibatalkan = true; job.status = "dibatalkan";
+        job.kecepatan = 0; job.generasi++;
+        job.req?.destroy(new Error("dibatalkan"));
+      }
+      return json(200, { ok: true, job: jobJson(job) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/downloads/resume") {
+      const { id } = await readJson(req);
+      const job = dlJobs.get(String(id || ""));
+      if (!job) return json(404, { error: "job tidak ditemukan" });
+      if (job.status !== "mengunduh" && job.status !== "selesai") {
+        job.dibatalkan = false; job.status = "mengunduh"; job.error = null;
+        job.generasi++;
+        try { job.lastBytes = statSync(job.part).size; } catch { job.lastBytes = 0; }
+        job.lastAt = Date.now();
+        runDownload(job, job.generasi).catch(() => {});
+      }
+      return json(200, { ok: true, job: jobJson(job) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/update/download") {
+      const body = await readJson(req);
+      if (!body?.nama) return json(400, { error: "isi nama aset update" });
+      return json(200, await buatUnduhan({ ...body, jenis: "update" }));
+    }
+    if (req.method === "POST" && url.pathname === "/api/update/install") {
+      const { jobId } = await readJson(req);
+      if (!jobId) return json(400, { error: "isi jobId" });
+      return json(200, await updateInstall(String(jobId)));
     }
     if (req.method === "POST" && url.pathname === "/api/game/optimize") {
       const { on, target, nama } = await readJson(req);
@@ -1959,6 +2594,11 @@ if (url.pathname === "/api/flatpak/icon") {
       const antrean = await queueAdd({ nama, ukuran: buf.length, sumber: "sideload",
         status: "antre — siap dipasang ke Tinydroid", info,
         ditambah: new Date().toISOString() });
+      await registerApp({ id: stemBerkas(nama), nama: stemBerkas(nama),
+        jenis: "android", packageId: null, versi: "", ukuran: buf.length,
+        ikon: "", status: "antre — siap dipasang ke Tinydroid",
+        sumber: "sideload", berkas: "APK/" + nama, url: "",
+        ditambah: new Date().toISOString() });
       await addNotif(`APK ${nama} masuk antrean`,
         "Tersimpan persisten; pasang dari jendela Android.", "android");
       return json(200, { ok: true, nama, ukuran: buf.length, info, antrean });
@@ -1966,57 +2606,18 @@ if (url.pathname === "/api/flatpak/icon") {
     if (req.method === "POST" && url.pathname === "/api/android/fdroid") {
       const { packageId } = await readJson(req);
       const id = String(packageId || "");
-      if (!/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(id)) return json(400, { error: "packageId tidak valid" });
-      const meta = await (await fetch(`https://f-droid.org/api/v1/packages/${id}`)).json().catch(() => null);
-      if (!meta || !meta.suggestedVersionCode) return json(404, { error: "paket tidak ditemukan di F-Droid" });
-      const v = (meta.packages || []).find(x => x.versionCode === meta.suggestedVersionCode);
-      const apkUrl = `https://f-droid.org/repo/${id}_${meta.suggestedVersionCode}.apk`;
-      const r = await fetch(apkUrl);
-      if (!r.ok) return json(502, { error: "unduhan APK F-Droid gagal: HTTP " + r.status });
-      const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > 256 * 1024 * 1024) return json(413, { error: "APK terlalu besar" });
-      await ensureData();
-      const nama = `${id}_${meta.suggestedVersionCode}.apk`;
-      await writeFile(join(dataDir, "APK", nama), buf);
-      const info = parseApk(buf);
-      const antrean = await queueAdd({ nama, ukuran: buf.length, sumber: "F-Droid",
-        packageId: id, versi: v?.versionName || String(meta.suggestedVersionCode),
-        status: "antre — siap dipasang ke Tinydroid", info,
-        ditambah: new Date().toISOString() });
-      await addNotif(`Unduhan F-Droid selesai: ${nama}`,
-        "APK asli terunduh dan masuk antrean install.", "fdroid");
-      return json(200, { ok: true, nama, ukuran: buf.length, versi: v?.versionName || "", info, antrean });
+      if (!validPackageId(id)) return json(400, { error: "packageId tidak valid" });
+      const job = await jobFdroid("fdroid", id, null);
+      return json(200, { ok: true, job,
+        nama: job.berkas.split("/").pop(), versi: job.versi,
+        ukuran: job.total, antrean: await readQueue() });
     }
-
     if (req.method === "POST" && url.pathname === "/api/android/microg") {
-      // APK microG ASLI dari repo F-Droid resmi microG (microg.org):
-      // GmsCore + GsfProxy + FakeStore, masuk antrean yang sama.
-      const idx = await (await fetch("https://microg.org/fdroid/repo/index-v1.json")).json().catch(() => null);
-      if (!idx || !idx.packages) return json(502, { error: "indeks repo microG tidak terjangkau" });
-      await ensureData();
-      const berkas = [];
-      for (const id of ["com.google.android.gms", "com.google.android.gsf", "com.android.vending"]) {
-        const v = (idx.packages[id] || [])[0];
-        if (!v) continue;
-        const nama = v.apkName;
-        let buf = null;
-        try { buf = await readFile(join(dataDir, "APK", nama)); } catch {}
-        if (!buf || buf.length !== v.size) {
-          const r = await fetch("https://microg.org/fdroid/repo/" + nama);
-          if (!r.ok) return json(502, { error: "unduhan microG gagal: HTTP " + r.status + " " + nama });
-          buf = Buffer.from(await r.arrayBuffer());
-          await writeFile(join(dataDir, "APK", nama), buf);
-        }
-        await queueAdd({ nama, ukuran: buf.length, sumber: "microG (repo resmi microg.org)",
-          packageId: id, versi: v.versionName,
-          status: "antre — siap dipasang ke Tinydroid (butuh signature spoofing agar berfungsi penuh)",
-          info: parseApk(buf), ditambah: new Date().toISOString() });
-        berkas.push({ nama, packageId: id, versi: v.versionName, ukuran: buf.length });
-      }
-      await addNotif("APK microG asli siap di antrean",
-        berkas.map(b => b.nama).join(", ") + " — pasang lewat jendela Android.", "microg");
-      return json(200, { ok: true, berkas,
-        catatan: "microG terunduh asli; berfungsi penuh butuh signature spoofing di Tinydroid, Play Integrity tetap tidak lolos." });
+      const jobs = await jobsMicrog();
+      return json(200, { ok: true, jobs, job: jobs[0],
+        berkas: jobs.map(j => ({ nama: j.berkas.split("/").pop(),
+          packageId: j.packageId, versi: j.versi, ukuran: j.total })),
+        catatan: "microG diunduh sebagai job async; berfungsi penuh butuh signature spoofing di Tinydroid, Play Integrity tetap tidak lolos." });
     }
 if (req.method === "POST" && url.pathname === "/api/flatpak/queue") {
       const { id } = await readJson(req);
@@ -2100,6 +2701,11 @@ if (req.method === "POST" && url.pathname === "/api/flatpak/queue") {
       if (!clean) return json(400, { error: "path kosong" });
       await mkdir(abs, { recursive: true });
       return json(200, { ok: true, path: clean });
+    }
+    if (req.method === "DELETE" && url.pathname === "/api/apps/installed") {
+      const id = String(url.searchParams.get("id") || "");
+      if (!id) return json(400, { error: "isi ?id=<id aplikasi>" });
+      return json(200, await hapusInstalled(id));
     }
     if (req.method === "DELETE" && url.pathname === "/api/webapps") {
       const id = String(url.searchParams.get("id") || "");

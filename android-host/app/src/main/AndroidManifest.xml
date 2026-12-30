@@ -4,6 +4,7 @@
     <application
         android:label="AsterOS"
         android:usesCleartextTraffic="true"
+        android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
         android:theme="@style/Theme.AsterOS">
         <activity
