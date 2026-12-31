@@ -85,6 +85,7 @@ jobs:
           $pathAsli = $env:PATH
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $p = Start-Process -FilePath "$dir\AsterOS.exe" -PassThru
+          $env:PATH = $pathAsli
           try {
             $port = & pwsh -NoProfile -File installer/windows/uji-backend.ps1 -TimeoutSec 60 |
               Select-Object -Last 1
@@ -93,7 +94,6 @@ jobs:
             Write-Host "Health: $($health.Content)"
             if ($health.Content -notmatch '"versi":\s*"0\.1\.2"') { throw "versi backend bukan 0.1.3" }
           } finally {
-            $env:PATH = $pathAsli
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             Get-Process asteros-backend* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
@@ -211,10 +211,13 @@ jobs:
           cat /tmp/debtest/log; cat /tmp/debtest/health; echo
           grep -q '"versi": "0.1.3"' /tmp/debtest/health || grep -q '"versi":"0.1.3"' /tmp/debtest/health
           curl -sf http://127.0.0.1:8899/ -o /dev/null && echo "shell 200"
-          curl -sf -m 300 -X POST -H 'content-type: application/json' \
+          curl -s -m 300 -w '\nHTTP %{http_code}\n' -X POST -H 'content-type: application/json' \
             -d '{"container":"alpine","command":"ls /; echo ASTER-TERMINAL-OK"}' \
-            http://127.0.0.1:8899/api/exec > /tmp/debtest/exec.json
+            http://127.0.0.1:8899/api/exec > /tmp/debtest/exec.json || true
           cat /tmp/debtest/exec.json; echo
+          echo "--- sidecar log ---"
+          cat /tmp/debtest/home/.local/share/asteros/data/backend-sidecar.log || true
+          ls -l /tmp/debtest/root/usr/lib/asteros/
           grep -q ASTER-TERMINAL-OK /tmp/debtest/exec.json
           echo "Terminal Alpine asli OK (.deb)"
           ls -l /tmp/debtest/home/.local/share/asteros/payload/
