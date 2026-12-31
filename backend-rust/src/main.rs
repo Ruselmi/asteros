@@ -2500,7 +2500,9 @@ fn ensure_sidecar(app: &App) -> R<u16> {
         .open(&log_path).ok();
     let log_err = log.as_ref().and_then(|f| f.try_clone().ok());
     let mut cmd = Command::new(&node);
-    cmd.arg(&server)
+    // unkernel butuh JSPI (WebAssembly.Suspending): Node 24 terbundel
+    // belum mengaktifkannya default, flag ini mengaktifkannya.
+    cmd.arg("--experimental-wasm-jspi").arg(&server)
         .env("PORT", app.sidecar_port.to_string())
         .env("ASTER_ROOT", &app.root)
         .env("ASTER_DATA", &app.data)
