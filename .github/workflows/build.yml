@@ -1,7 +1,8 @@
 name: Build EXE + APK + Linux
+# Manual saja sejak v0.1.2: rilis memakai satu installer all-in-one
+# (allinone.yml); workflow ini hanya untuk build kecil portable/setup/APK
+# bila diminta, supaya tidak menimpa aset all-in-one di release.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: write
