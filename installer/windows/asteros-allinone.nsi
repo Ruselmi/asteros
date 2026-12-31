@@ -49,14 +49,16 @@ Section "AsterOS all-in-one" SecMain
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File "/oname=AsterOS.exe" "${SRC_EXE}"
+  SetCompress off
   File "/oname=asteros-payload.zip" "${PAYLOAD_ZIP}"
+  SetCompress auto
   FileOpen $0 "$INSTDIR\asteros-installed.txt" w
   FileWrite $0 "Terpasang via AsterOS-Setup.exe ${VERSION} all-in-one. Data: %LOCALAPPDATA%\AsterOS$\r$\n"
   FileClose $0
   ; Ekstrak payload saat install (zip store -> folder payload).
   DetailPrint "Mengekstrak payload lengkap AsterOS..."
   CreateDirectory "$INSTDIR\payload"
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath \"$INSTDIR\asteros-payload.zip\" -DestinationPath \"$INSTDIR\payload\" -Force"'
+  nsExec::ExecToLog '"$SYSDIR\tar.exe" -xf "$INSTDIR\asteros-payload.zip" -C "$INSTDIR\payload"'
   Pop $1
   DetailPrint "Ekstrak payload selesai (kode $1)"
   CreateShortcut "$DESKTOP\AsterOS.lnk" "$INSTDIR\AsterOS.exe" "" "$INSTDIR\AsterOS.exe" 0
