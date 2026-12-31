@@ -293,6 +293,17 @@ fn spawn_backend(
     let mut cmd = Command::new(exe);
     cmd.env("ASTER_ROOT", &runtime)
         .env("ASTER_DATA", home.join("data"))
+        .env("ASTER_HOME", home)
+        .env(
+            "ASTER_PLATFORM",
+            if cfg!(windows) {
+                "windows"
+            } else if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "linux"
+            },
+        )
         .env("PORT", port.to_string())
         // Sidecar Node mengikuti offset port supaya instans kedua /
         // port fallback tidak bentrok di 18787.

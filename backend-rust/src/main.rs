@@ -5,6 +5,7 @@
 // (sidecar server.mjs di port internal) yang baru dinyalakan saat pertama
 // kali dibutuhkan; semua endpoint lain native Rust.
 // Bind dikunci 127.0.0.1: exec/file tidak boleh terekspos LAN.
+mod apkmeta;
 mod monitor;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -28,16 +29,28 @@ struct TdState {
     log: Arc<Mutex<Vec<String>>>,
     last: Value,
 }
+struct DuState {
+    child: Option<Child>,
+    log: Arc<Mutex<Vec<String>>>,
+    paket: String,
+    lebar: i64,
+    tinggi: i64,
+    mulai: Option<Instant>,
+    frame_terakhir: Mutex<(u64, Instant, u64)>, // mtime ms, kapan disajikan, hitungan
+}
 struct App {
     root: PathBuf,
     data: PathBuf,
+    port: u16,
     sidecar_port: u16,
     sidecar: Mutex<Option<Child>>,
     td: Mutex<TdState>,
+    du: Mutex<DuState>,
     ram_cache: Mutex<(i64, String)>, // alokasiMiB, mode (cermin state sidecar)
     containers_cache: Mutex<Option<(Instant, Value)>>,
     jobs: Mutex<Vec<DlJob>>,
     registry_lock: Mutex<()>,
+    td_extract_lock: Mutex<()>,
     mulai: Instant,
 }
 type Resp = (u16, String, Vec<u8>, Vec<(String, String)>);
@@ -113,7 +126,7 @@ fn write_json_file(p: &Path, v: &Value) {
     let _ = std::fs::write(p, serde_json::to_string_pretty(v).unwrap_or_default());
 }
 fn ensure_data(app: &App) {
-    for d in ["", "Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video", "updates"] {
+    for d in ["", "Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video", "updates", "packages", "icons"] {
         let _ = std::fs::create_dir_all(app.data.join(d));
     }
 }
@@ -384,7 +397,57 @@ fn parse_apk(buf: &[u8]) -> Value {
         off += 46 + nl + el + cl;
     }
     info["dex"] = json!(dex); info["abi"] = json!(abi); info["tandaTangan"] = json!(sig);
+    // Label/package/versi asli dari AndroidManifest biner + resources.arsc.
+    let meta = apkmeta::apk_meta_buf(buf);
+    info["label"] = json!(meta.label);
+    info["packageId"] = if meta.package_id.is_empty() { Value::Null }
+        else { json!(meta.package_id) };
+    info["versi"] = json!(meta.versi);
+    info["versionCode"] = json!(meta.version_code);
+    info["ikonPath"] = json!(meta.ikon_path);
     info
+}
+/* Nama tampilan yang sudah diketahui (fallback bila label APK tidak
+   terbaca; label asli dari manifest tetap yang utama). */
+fn nama_dikenal(package_id: &str) -> Option<&'static str> {
+    match package_id {
+        "org.fdroid.fdroid" => Some("F-Droid"),
+        "com.aurora.store" => Some("Aurora Store"),
+        "org.schabi.newpipe" => Some("NewPipe"),
+        "com.google.android.gms" => Some("microG Services"),
+        "com.google.android.gsf" => Some("microG Services Framework Proxy"),
+        "com.android.vending" => Some("microG Companion"),
+        _ => None,
+    }
+}
+fn label_terbaik(meta: &apkmeta::ApkMeta, tampil: &str,
+                 package_id: &str, nama_file: &str) -> String {
+    if !meta.label.trim().is_empty() { return meta.label.trim().to_string(); }
+    let tampil = tampil.trim();
+    if !tampil.is_empty() && !tampil.to_lowercase().ends_with(".apk")
+        && !valid_package_id(tampil) && tampil != stem_berkas(nama_file) {
+        return tampil.to_string();
+    }
+    if let Some(n) = nama_dikenal(package_id) { return n.to_string(); }
+    if !package_id.is_empty() { return package_id.to_string(); }
+    stem_berkas(nama_file)
+}
+/* Simpan ikon asli dari APK ke data/icons/<id>.<ext>; kembalikan URL
+   endpoint ikon ("" bila APK tidak punya ikon raster). */
+fn simpan_ikon_apk(app: &App, id: &str, meta: &apkmeta::ApkMeta) -> String {
+    if meta.ikon_bytes.is_empty() || id.is_empty() { return String::new(); }
+    let aman: String = id.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' })
+        .collect();
+    let ext = match meta.ikon_mime.as_str() {
+        "image/webp" => "webp", "image/jpeg" => "jpg", _ => "png",
+    };
+    let dir = app.data.join("icons");
+    if std::fs::create_dir_all(&dir).is_err() { return String::new(); }
+    if std::fs::write(dir.join(format!("{}.{}", aman, ext)), &meta.ikon_bytes).is_err() {
+        return String::new();
+    }
+    format!("/api/apps/icon?id={}", aman)
 }
 
 /* ---------- container / status ---------- */
@@ -585,64 +648,904 @@ fn tinydroid_port(app: &App) -> u16 {
     std::env::var("ASTER_TINYDROID_PORT").ok().and_then(|v| v.parse().ok())
         .unwrap_or_else(|| os_settings(app)["android"]["servePort"].as_u64().unwrap_or(18080) as u16)
 }
-fn find_tinydroid(app: &App) -> Option<PathBuf> {
-    let mut cands = vec![];
-    if let Ok(p) = std::env::var("ASTER_TINYDROID") { cands.push(PathBuf::from(p)); }
-    if let Some(ws) = app.root.parent() {
-        cands.push(ws.join("tinydroid/tinydroid-linux-x86_64/tinydroid"));
+/* Tinydroid bundel AsterOS = 0.11.1 (Apache 2.0). Versi 0.11.4+
+   berlisensi PolyForm Noncommercial (bundel produk lain perlu lisensi
+   berbayar), jadi endpoint install TIDAK mengambil 0.11.5/paket lama:
+   aset resmi zhinea/tinydroid v0.11.1 sesuai platform (Windows zip
+   50,4 MB, Linux tar.xz 37,2 MB), checksum dari SHA256SUMS rilis resmi
+   diverifikasi download manager, LICENSE.txt+NOTICE.txt rilis resmi
+   dipastikan ada di folder terpasang. Di Android (HP) Tinydroid tidak
+   bisa jalan native — status jujur, install ditolak tanpa unduh. */
+const TD_VERSI: &str = "0.11.1";
+const TD_LISENSI: &str = "Apache-2.0";
+const TD_RILIS: &str = "https://github.com/zhinea/tinydroid/releases/download/v0.11.1";
+const TD_ASSET_WINDOWS: (&str, u64, &str) = ("tinydroid-v0.11.1.zip", 50438555,
+    "2a6ef778321d822c03f8b4d494c85fa14d9ff1b1b44298524c5bdd0c2a58ce23");
+const TD_ASSET_WINDOWS_EXE: (&str, u64, &str) = ("tinydroid-v0.11.1.exe", 17202688,
+    "31bb9e4f3cc13810a9045bbb51dba6b2e4513b113ed34e9321959ef703595682");
+const TD_ASSET_LINUX: (&str, u64, &str) = ("tinydroid-v0.11.1-linux-x86_64.tar.xz", 37159720,
+    "5992849816d796eb83c7177674d06cd50eda7677cad707b0b0c2a509f7609105");
+/* Paket bundel AsterOS v0.1.2: tinydroid/tinydroid (ELF Linux) +
+   tinydroid/tinydroid.exe (PE Windows) + image/ bersama +
+   LICENSE.txt/NOTICE.txt + ASTEROS-BUNDEL.txt, dari aset resmi
+   zhinea v0.11.1 tanpa diubah. Ini yang diunduh endpoint install. */
+const TD_PAKET_BUNDEL: (&str, u64, &str) = ("asteros-tinydroid-v0.1.2.tar.gz",
+    58188785, "0eb237ddf7e6e5222f4a1c31b915587db39040ecea744da6563b55ac5efe4280");
+const TD_PAKET_BUNDEL_URL: &str =
+    "https://github.com/Ruselmi/asteros/releases/download/v0.1.2/asteros-tinydroid-v0.1.2.tar.gz";
+const TD_LICENSE: (&str, u64, &str) = ("LICENSE.txt", 11358,
+    "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30");
+const TD_NOTICE: (&str, u64, &str) = ("NOTICE.txt", 188851,
+    "5953510250715434c7e41fce7d601ecc40a7c40472252ce4840a378ed13f88c9");
+
+fn platform_host() -> String {
+    if let Ok(p) = std::env::var("ASTER_PLATFORM") {
+        let p = p.trim().to_lowercase();
+        if !p.is_empty() {
+            return match p.as_str() {
+                "win32" | "win" => "windows".into(),
+                "darwin" => "macos".into(),
+                _ => p,
+            };
+        }
     }
-    cands.push(app.root.join("tinydroid/tinydroid"));
-    cands.push(app.root.join("tinydroid/tinydroid.exe"));
-    cands.into_iter().find(|c| c.exists())
+    if cfg!(target_os = "android") { "android".into() }
+    else if cfg!(windows) { "windows".into() }
+    else if cfg!(target_os = "macos") { "macos".into() }
+    else { "linux".into() }
+}
+fn tinydroid_didukung() -> bool { platform_host() != "android" }
+/* Paket yang diunduh endpoint install: bundel AsterOS v0.1.2 (berisi
+   biner Linux+Windows 0.11.1). None di platform tanpa biner bundel. */
+fn td_aset_platform() -> Option<(String, String, u64, String)> {
+    match platform_host().as_str() {
+        "windows" | "linux" => Some((TD_PAKET_BUNDEL.0.into(),
+            TD_PAKET_BUNDEL_URL.into(), TD_PAKET_BUNDEL.1, TD_PAKET_BUNDEL.2.into())),
+        _ => None,
+    }
+}
+fn td_aset_json(a: (&str, u64, &str)) -> Value {
+    json!({"berkas": a.0, "ukuran": a.1, "sha256": a.2,
+           "url": format!("{}/{}", TD_RILIS, a.0)})
+}
+fn td_paket_info() -> Value {
+    let terpilih = td_aset_platform().map(|(berkas, url, ukuran, sha)| json!({
+        "berkas": berkas, "url": url, "ukuran": ukuran, "sha256": sha,
+        "platform": platform_host()}));
+    json!({"id": "tinydroid", "versi": TD_VERSI, "lisensi": TD_LISENSI,
+        "paketBundel": {"berkas": TD_PAKET_BUNDEL.0, "ukuran": TD_PAKET_BUNDEL.1,
+            "sha256": TD_PAKET_BUNDEL.2, "url": TD_PAKET_BUNDEL_URL,
+            "isi": "tinydroid/tinydroid (ELF) + tinydroid/tinydroid.exe (PE) + image/ + LICENSE.txt+NOTICE.txt + ASTEROS-BUNDEL.txt"},
+        "sumber": "Paket bundel AsterOS v0.1.2 dari aset resmi zhinea/tinydroid v0.11.1 (SHA256SUMS upstream di dalam paket)",
+        "asetTerpilih": terpilih,
+        "aset": {"windows": td_aset_json(TD_ASSET_WINDOWS),
+                 "windowsExe": td_aset_json(TD_ASSET_WINDOWS_EXE),
+                 "linux": td_aset_json(TD_ASSET_LINUX)},
+        "berkasLisensi": [td_aset_json(TD_LICENSE), td_aset_json(TD_NOTICE)]})
+}
+fn td_bases(app: &App) -> Vec<PathBuf> {
+    let mut bases: Vec<PathBuf> = vec![];
+    let mut tambah = |bases: &mut Vec<PathBuf>, p: PathBuf| {
+        if !p.as_os_str().is_empty() && !bases.contains(&p) { bases.push(p); }
+    };
+    for k in ["ASTER_HOME", "ASTER_PACKAGES_DIR"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.trim().is_empty() { tambah(&mut bases, PathBuf::from(v)); }
+        }
+    }
+    tambah(&mut bases, app.data.clone());
+    if let Some(parent) = app.data.parent() { tambah(&mut bases, parent.to_path_buf()); }
+    tambah(&mut bases, app.root.clone());
+    if let Some(parent) = app.root.parent() { tambah(&mut bases, parent.to_path_buf()); }
+    let exe_dir = std::env::current_exe().ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    if let Some(d) = &exe_dir {
+        tambah(&mut bases, d.clone()); // samping EXE (portable)
+        tambah(&mut bases, d.join("AsterOS-data"));
+        if let Some(parent) = d.parent() { tambah(&mut bases, parent.to_path_buf()); }
+    }
+    if let Ok(cwd) = std::env::current_dir() { tambah(&mut bases, cwd); }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        tambah(&mut bases, PathBuf::from(&local).join("AsterOS"));
+        tambah(&mut bases, PathBuf::from(local));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        tambah(&mut bases, PathBuf::from(appdata).join("AsterOS"));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        tambah(&mut bases, PathBuf::from(&home).join(".local/share/AsterOS"));
+        tambah(&mut bases, PathBuf::from(&home).join("AsterOS-data"));
+        tambah(&mut bases, PathBuf::from(home));
+    }
+    bases
+}
+fn td_subpaths() -> Vec<PathBuf> {
+    // Sadar platform: bundel berisi ELF+PE berdampingan; Windows harus
+    // memilih tinydroid.exe dulu (urutan lama salah pilih ELF), Linux
+    // memilih ELF dulu.
+    let sisa_urut: Vec<&str> = if platform_host() == "windows" {
+        vec!["tinydroid/tinydroid.exe", "tinydroid/tinydroid-v0.11.1.exe",
+             "tinydroid/tinydroid-windows-x86_64/tinydroid.exe",
+             "tinydroid/tinydroid",
+             "tinydroid/tinydroid-linux-x86_64/tinydroid",
+             "tinydroid-linux-x86_64/tinydroid"]
+    } else {
+        vec!["tinydroid/tinydroid",
+             "tinydroid/tinydroid-linux-x86_64/tinydroid",
+             "tinydroid-linux-x86_64/tinydroid",
+             "tinydroid/tinydroid.exe", "tinydroid/tinydroid-v0.11.1.exe",
+             "tinydroid/tinydroid-windows-x86_64/tinydroid.exe"]
+    };
+    let mut out = vec![];
+    for awalan in ["", "packages/", "runtime/", "runtime/packages/",
+                   "data/", "data/packages/", "AsterOS-data/",
+                   "AsterOS-data/data/", "AsterOS-data/data/packages/"] {
+        for sisa in &sisa_urut {
+            out.push(PathBuf::from(format!("{}{}", awalan, sisa)));
+        }
+    }
+    if platform_host() == "windows" {
+        out.push(PathBuf::from("tinydroid.exe"));
+        out.push(PathBuf::from("tinydroid-v0.11.1.exe"));
+        out.push(PathBuf::from("tinydroid"));
+    } else {
+        out.push(PathBuf::from("tinydroid"));
+        out.push(PathBuf::from("tinydroid.exe"));
+    }
+    out
+}
+fn td_nama_biner_urut() -> Vec<&'static str> {
+    if platform_host() == "windows" {
+        vec!["tinydroid.exe", "tinydroid-v0.11.1.exe",
+             "tinydroid-windows-x86_64/tinydroid.exe", "tinydroid",
+             "tinydroid-linux-x86_64/tinydroid"]
+    } else {
+        vec!["tinydroid", "tinydroid-linux-x86_64/tinydroid",
+             "tinydroid.exe", "tinydroid-v0.11.1.exe",
+             "tinydroid-windows-x86_64/tinydroid.exe"]
+    }
+}
+fn find_tinydroid_raw(app: &App) -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("ASTER_TINYDROID") {
+        let p = PathBuf::from(p.trim());
+        if p.is_file() && std::fs::metadata(&p).map(|m| m.len() > 0).unwrap_or(false) {
+            return Some(p);
+        }
+        for sisa in td_nama_biner_urut() {
+            let c = p.join(sisa);
+            if c.is_file() { return Some(c); }
+        }
+    }
+    let subs = td_subpaths();
+    for base in td_bases(app) {
+        for sub in &subs {
+            let c = base.join(sub);
+            if c.is_file() && std::fs::metadata(&c).map(|m| m.len() > 0).unwrap_or(false) {
+                return Some(c);
+            }
+        }
+    }
+    // Pindai satu tingkat: folder bernama *tinydroid* di lokasi paket /
+    // samping EXE / root (mis. hasil ekstrak installer dengan nama lain).
+    let mut dirs = vec![app.data.join("packages"), app.data.clone(),
+                        app.root.join("packages"), app.root.clone()];
+    if let Some(d) = std::env::current_exe().ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        dirs.push(d.join("AsterOS-data/data/packages"));
+        dirs.push(d);
+    }
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten().take(200) {
+            let nama = e.file_name().to_string_lossy().to_lowercase();
+            if !nama.contains("tinydroid") || !e.path().is_dir() { continue; }
+            for sisa in td_nama_biner_urut() {
+                let c = e.path().join(sisa);
+                if c.is_file() && std::fs::metadata(&c).map(|m| m.len() > 0).unwrap_or(false) {
+                    return Some(c);
+                }
+            }
+            if let Ok(sub) = std::fs::read_dir(e.path()) {
+                for e2 in sub.flatten().take(100) {
+                    if e2.path().is_dir() {
+                        for sisa in td_nama_biner_urut() {
+                            let c = e2.path().join(sisa);
+                            if c.is_file() && std::fs::metadata(&c).map(|m| m.len() > 0).unwrap_or(false) {
+                                return Some(c);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+fn td_tarball_candidates(app: &App) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    let mut dirs: Vec<PathBuf> = vec![];
+    for base in td_bases(app) {
+        for sub in ["", "packages", "data/packages", "updates", "data/updates",
+                    "Unduhan", "data/Unduhan", "installer/dist",
+                    "runtime/packages", "AsterOS-data/data/packages"] {
+            let d = if sub.is_empty() { base.clone() } else { base.join(sub) };
+            if !dirs.contains(&d) { dirs.push(d); }
+        }
+    }
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten().take(300) {
+            let nama = e.file_name().to_string_lossy().to_lowercase();
+            // Hanya paket 0.11.1 (Apache) atau paket manual tanpa versi
+            // jelas; bundel lama asteros-tinydroid-*.tar.gz (0.11.5
+            // PolyForm) sengaja tidak dipasang otomatis.
+            let versi_lama = nama.contains("0.11.4") || nama.contains("0.11.5")
+                || (nama.starts_with("asteros-tinydroid")
+                    && !nama.contains("v0.1.2"));
+            if nama.contains("tinydroid") && !versi_lama
+                && (nama.ends_with(".tar.gz") || nama.ends_with(".tgz")
+                    || nama.ends_with(".tar.xz") || nama.ends_with(".zip"))
+                && e.path().is_file() && !out.contains(&e.path()) {
+                out.push(e.path());
+            }
+        }
+    }
+    // Paket resmi persis dulu, lalu yang terbaru diubah.
+    out.sort_by_key(|p| {
+        let resmi = p.file_name()
+            .map(|n| { let n = n.to_string_lossy();
+                n.contains("asteros-tinydroid-v0.1.2")
+                    || n.contains("tinydroid-v0.11.1") })
+            .unwrap_or(false);
+        let mtime = std::fs::metadata(p).and_then(|m| m.modified())
+            .ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()).unwrap_or(0);
+        (!resmi, std::cmp::Reverse(mtime))
+    });
+    out
+}
+/* Ekstrak paket Tinydroid (zip Windows / tar.xz Linux / tar.gz manual)
+   dengan aman: daftar isi divalidasi dulu (tanpa path absolut/..;
+   symlink hanya bila target relatif dan tetap di dalam folder tujuan —
+   paket Linux punya symlink internal image Android), ekstrak ke folder
+   temp segar (symlink lama di tujuan tidak diikuti), lalu pindah ke
+   data/packages/tinydroid + pastikan LICENSE.txt/NOTICE.txt resmi
+   0.11.1 (Apache 2.0) ada di sana. */
+fn td_nama_aman(nama: &str) -> bool {
+    let n = nama.replace('\\', "/");
+    !n.starts_with('/') && !n.contains(':')
+        && !n.split('/').any(|c| c == "..")
+}
+fn td_symlink_aman(induk: &str, target: &str) -> bool {
+    if target.starts_with('/') || target.contains(':') { return false; }
+    let mut bagian: Vec<&str> = vec![];
+    let gabung = format!("{}/{}", induk, target.replace('\\', "/"));
+    for c in gabung.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => { if bagian.pop().is_none() { return false; } }
+            _ => bagian.push(c),
+        }
+    }
+    true
+}
+fn td_ekstrak_zip(paket: &Path, temp: &Path) -> Result<(), String> {
+    let buf = std::fs::read(paket)
+        .map_err(|e| format!("gagal membaca {}: {}", paket.display(), e))?;
+    let u16le = |o: usize| buf.get(o..o + 2)
+        .map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
+    let u32le = |o: usize| buf.get(o..o + 4)
+        .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize);
+    let mut eocd = None;
+    if buf.len() >= 22 {
+        for i in (buf.len().saturating_sub(65558)..=buf.len() - 22).rev() {
+            if u32le(i) == Some(0x06054b50) { eocd = Some(i); break; }
+        }
+    }
+    let eocd = eocd.ok_or("zip tidak valid (EOCD tidak ditemukan)")?;
+    let jumlah = u16le(eocd + 10).unwrap_or(0);
+    let mut off = u32le(eocd + 16).unwrap_or(0);
+    if jumlah > 20000 { return Err(format!("isi zip tidak wajar ({} entri)", jumlah)); }
+    for _ in 0..jumlah {
+        if u32le(off) != Some(0x02014b50) { return Err("central directory zip rusak".into()); }
+        let metode = u16le(off + 10).unwrap_or(0);
+        let kompres = u32le(off + 20).unwrap_or(0);
+        let ukuran = u32le(off + 24).unwrap_or(0);
+        let (nl, el, cl) = (u16le(off + 28).unwrap_or(0),
+                            u16le(off + 30).unwrap_or(0),
+                            u16le(off + 32).unwrap_or(0));
+        let mode = u32le(off + 38).unwrap_or(0) >> 16;
+        let lokal = u32le(off + 42).unwrap_or(0);
+        let nama = buf.get(off + 46..off + 46 + nl)
+            .map(|x| String::from_utf8_lossy(x).replace('\\', "/"))
+            .unwrap_or_default();
+        off += 46 + nl + el + cl;
+        if nama.is_empty() { continue; }
+        if !td_nama_aman(&nama) {
+            return Err(format!("entri zip tidak aman ditolak: {}", nama));
+        }
+        let tujuan = temp.join(&nama);
+        if nama.ends_with('/') {
+            std::fs::create_dir_all(&tujuan)
+                .map_err(|e| format!("gagal membuat folder {}: {}", nama, e))?;
+            continue;
+        }
+        if ukuran > 512 * 1024 * 1024 {
+            return Err(format!("entri zip terlalu besar: {}", nama));
+        }
+        if u32le(lokal) != Some(0x04034b50) { return Err("local header zip rusak".into()); }
+        let mulai = lokal + 30 + u16le(lokal + 26).unwrap_or(0)
+            + u16le(lokal + 28).unwrap_or(0);
+        let mentah = buf.get(mulai..mulai + kompres)
+            .ok_or("data entri zip terpotong")?;
+        let isi = match metode {
+            0 => mentah.to_vec(),
+            8 => apkmeta::inflate(mentah, 512 * 1024 * 1024)
+                .ok_or_else(|| format!("inflate entri zip gagal: {}", nama))?,
+            _ => return Err(format!("metode kompresi zip {} tidak didukung ({})", metode, nama)),
+        };
+        if let Some(induk) = tujuan.parent() {
+            std::fs::create_dir_all(induk)
+                .map_err(|e| format!("gagal membuat folder: {}", e))?;
+        }
+        let symlink = mode & 0o170000 == 0o120000;
+        if symlink {
+            let target = String::from_utf8_lossy(&isi).into_owned();
+            let induk_rel = nama.rsplit_once('/').map(|(a, _)| a).unwrap_or("");
+            if !td_symlink_aman(induk_rel, &target) {
+                return Err(format!("symlink zip keluar folder tujuan ditolak: {} -> {}", nama, target));
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &tujuan)
+                .map_err(|e| format!("gagal membuat symlink {}: {}", nama, e))?;
+            #[cfg(not(unix))]
+            std::fs::write(&tujuan, &isi)
+                .map_err(|e| format!("gagal menulis {}: {}", nama, e))?;
+        } else {
+            std::fs::write(&tujuan, &isi)
+                .map_err(|e| format!("gagal menulis {}: {}", nama, e))?;
+            #[cfg(unix)]
+            if mode & 0o777 != 0 {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tujuan,
+                    std::fs::Permissions::from_mode((mode & 0o777) as u32));
+            }
+        }
+    }
+    Ok(())
+}
+fn td_ekstrak_tar(paket: &Path, temp: &Path) -> Result<(), String> {
+    // tar sistem: GNU tar (Linux, .tar.xz/.tar.gz) / bsdtar (Windows).
+    let daftar = Command::new("tar").arg("-tf").arg(paket)
+        .output().map_err(|e| format!("tar tidak bisa jalan: {}", e))?;
+    if !daftar.status.success() {
+        return Err(format!("tar -tf gagal: {}",
+            String::from_utf8_lossy(&daftar.stderr).trim().chars().take(200).collect::<String>()));
+    }
+    let nama_entri: Vec<String> = String::from_utf8_lossy(&daftar.stdout)
+        .lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    if nama_entri.is_empty() || nama_entri.len() > 20000 {
+        return Err(format!("isi paket tidak wajar ({} entri)", nama_entri.len()));
+    }
+    for nama in &nama_entri {
+        if !td_nama_aman(nama) {
+            return Err(format!("entri paket tidak aman ditolak: {}", nama));
+        }
+    }
+    if let Ok(verbose) = Command::new("tar").arg("-tvf").arg(paket).output() {
+        if verbose.status.success() {
+            let teks = String::from_utf8_lossy(&verbose.stdout).into_owned();
+            for (i, line) in teks.lines().enumerate() {
+                let tipe = line.chars().next().unwrap_or('-');
+                if tipe == 'h' { return Err("paket berisi hardlink, ditolak".into()); }
+                if tipe == 'l' {
+                    let target = line.split(" -> ").nth(1).unwrap_or("").trim();
+                    let induk = nama_entri.get(i)
+                        .and_then(|n| n.rsplit_once('/').map(|(a, _)| a.to_string()))
+                        .unwrap_or_default();
+                    if !td_symlink_aman(&induk, target) {
+                        return Err(format!("symlink paket keluar folder tujuan ditolak: {} -> {}",
+                            nama_entri.get(i).cloned().unwrap_or_default(), target));
+                    }
+                }
+            }
+        }
+    }
+    let hasil = Command::new("tar").arg("-xf").arg(paket)
+        .arg("-C").arg(temp).output()
+        .map_err(|e| format!("tar tidak bisa jalan: {}", e))?;
+    if !hasil.status.success() {
+        // Ekstrak parsial (mis. disk penuh) TIDAK boleh dianggap selesai.
+        // Satu-satunya pengecualian: di Windows pembuatan symlink bisa
+        // gagal tanpa hak istimewa padahal biner+image+lisensi utuh
+        // (image/links.txt disertakan bundel untuk itu).
+        let stderr = String::from_utf8_lossy(&hasil.stderr).into_owned();
+        let hanya_symlink = platform_host() == "windows"
+            && stderr.lines().filter(|l| !l.trim().is_empty())
+                .all(|l| l.to_lowercase().contains("symlink")
+                    || l.to_lowercase().contains("link"));
+        let biner_utuh = td_cari_biner_di(temp)
+            .map(|b| std::fs::metadata(&b).map(|m| m.len() > 1024 * 1024)
+                .unwrap_or(false))
+            .unwrap_or(false);
+        if !(hanya_symlink && biner_utuh) {
+            return Err(format!("tar ekstrak gagal (parsial tidak diterima): {}",
+                stderr.trim().chars().take(300).collect::<String>()));
+        }
+        eprintln!("AsterOS: tar ekstrak Tinydroid selesai dengan peringatan symlink: {}",
+            stderr.trim().chars().take(300).collect::<String>());
+    }
+    Ok(())
+}
+/* Cari biner Tinydroid di hasil ekstrak (kedalaman <=3). */
+fn td_cari_biner_di(dir: &Path) -> Option<PathBuf> {
+    fn rekursi(dir: &Path, kedalaman: u32, hasil: &mut Vec<PathBuf>) {
+        if kedalaman > 3 || hasil.len() > 50 { return; }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let nama = e.file_name().to_string_lossy().to_lowercase();
+            if e.path().is_file()
+                && (nama == "tinydroid" || nama == "tinydroid.exe"
+                    || (nama.starts_with("tinydroid-v") && nama.ends_with(".exe"))) {
+                hasil.push(e.path());
+            } else if e.path().is_dir() {
+                rekursi(&e.path(), kedalaman + 1, hasil);
+            }
+        }
+    }
+    let mut hasil = vec![];
+    rekursi(dir, 0, &mut hasil);
+    let windows = platform_host() == "windows";
+    hasil.sort_by_key(|p| {
+        let n = p.file_name().map(|x| x.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        // Bundel berisi ELF+PE: pilih format platform ini dulu.
+        let salah_platform = if windows { !n.ends_with(".exe") }
+            else { n.ends_with(".exe") };
+        (salah_platform, !n.contains("0.11.1"), p.components().count())
+    });
+    hasil.into_iter().next()
+}
+/* LICENSE.txt + NOTICE.txt rilis resmi 0.11.1 harus ada di folder
+   terpasang (Apache 2.0). Paket resmi sudah membawanya; bila hilang /
+   isinya bukan yang resmi (mis. LICENSE PolyForm lama), unduh berkas
+   resminya dan verifikasi sha256 dari SHA256SUMS. */
+fn td_pastikan_lisensi(dir: &Path) -> Result<(), String> {
+    for (berkas, _ukuran, sha) in [TD_LICENSE, TD_NOTICE] {
+        let tujuan = dir.join(berkas);
+        if sha256_file(&tujuan).map(|h| h.eq_ignore_ascii_case(sha)).unwrap_or(false) {
+            continue;
+        }
+        let url = format!("{}/{}", TD_RILIS, berkas);
+        let r = curl_fetch(&url, "GET", None, 1024 * 1024, true, 30)
+            .map_err(|e| format!("unduh {} resmi gagal: {}", berkas, e.1))?;
+        if r.code != 200 {
+            return Err(format!("unduh {} resmi gagal: HTTP {}", berkas, r.code));
+        }
+        std::fs::write(&tujuan, &r.body)
+            .map_err(|e| format!("gagal menulis {}: {}", berkas, e))?;
+        if !sha256_file(&tujuan).map(|h| h.eq_ignore_ascii_case(sha)).unwrap_or(false) {
+            let _ = std::fs::remove_file(&tujuan);
+            return Err(format!("sha256 {} resmi tidak cocok, berkas dibuang", berkas));
+        }
+    }
+    Ok(())
+}
+fn ekstrak_tinydroid_paket(app: &App, paket: &Path) -> Result<PathBuf, String> {
+    let packages = app.data.join("packages");
+    std::fs::create_dir_all(&packages)
+        .map_err(|e| format!("gagal membuat {}: {}", packages.display(), e))?;
+    let temp = packages.join(format!(".tinydroid-extract-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp)
+        .map_err(|e| format!("gagal membuat folder ekstrak: {}", e))?;
+    let nama_paket = paket.file_name().map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let hasil_ekstrak = if nama_paket.ends_with(".zip") {
+        td_ekstrak_zip(paket, &temp)
+    } else if nama_paket.ends_with(".exe") {
+        // Aset exe tunggal (update folder lama): salin sebagai biner,
+        // lisensi dilengkapi td_pastikan_lisensi.
+        std::fs::copy(paket, temp.join("tinydroid-v0.11.1.exe"))
+            .map(|_| ()).map_err(|e| format!("gagal menyalin exe: {}", e))
+    } else {
+        td_ekstrak_tar(paket, &temp)
+    };
+    if let Err(e) = hasil_ekstrak {
+        let _ = std::fs::remove_dir_all(&temp);
+        return Err(e);
+    }
+    let bin_temp = match td_cari_biner_di(&temp) {
+        Some(b) => b,
+        None => {
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(format!("biner tinydroid tidak ada di hasil ekstrak {}",
+                paket.display()));
+        }
+    };
+    let sumber = bin_temp.parent().map(|p| p.to_path_buf())
+        .unwrap_or_else(|| temp.clone());
+    let nama_biner = bin_temp.file_name().map(|n| n.to_os_string())
+        .unwrap_or_default();
+    let tujuan = packages.join("tinydroid");
+    if tujuan.exists() {
+        let _ = std::fs::remove_dir_all(&tujuan);
+        let _ = std::fs::remove_file(&tujuan);
+    }
+    let pindah = if sumber == temp {
+        std::fs::create_dir_all(&tujuan).and_then(|_| {
+            for e in std::fs::read_dir(&temp)?.flatten() {
+                std::fs::rename(e.path(), tujuan.join(e.file_name()))?;
+            }
+            Ok(())
+        })
+    } else {
+        std::fs::rename(&sumber, &tujuan)
+    };
+    let _ = std::fs::remove_dir_all(&temp);
+    pindah.map_err(|e| format!("gagal memindah hasil ekstrak ke {}: {}",
+        tujuan.display(), e))?;
+    let bin = tujuan.join(&nama_biner);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755));
+    }
+    td_pastikan_lisensi(&tujuan)?;
+    // Penanda bundel: versi/lisensi/checksum aset yang terpasang.
+    let aset = td_aset_platform();
+    write_json_file(&tujuan.join(".asteros-tinydroid.json"), &json!({
+        "versi": TD_VERSI, "lisensi": TD_LISENSI,
+        "aset": aset.as_ref().map(|a| a.0.clone()),
+        "sha256Aset": aset.as_ref().map(|a| a.3.clone()),
+        "paketSumber": paket.to_string_lossy(),
+        "terpasangPada": iso_now()}));
+    Ok(bin)
+}
+fn find_tinydroid(app: &App) -> Option<PathBuf> {
+    if let Some(b) = find_tinydroid_raw(app) { return Some(b); }
+    if !tinydroid_didukung() { return None; }
+    // Paket tarball sudah ada (unduhan installer / data/packages / dist)
+    // tapi belum terekstrak: pasang otomatis sekali, bukan menyuruh user
+    // ekstrak manual. Kegagalan dicatat di penanda agar status berikutnya
+    // tidak mengulang ekstrak yang sama terus-menerus.
+    let tarballs = td_tarball_candidates(app);
+    let tarball = tarballs.first()?;
+    let penanda = app.data.join("packages/.tinydroid-extract-gagal");
+    let sidik = format!("{}|{}|{}", tarball.display(),
+        std::fs::metadata(tarball).map(|m| m.len()).unwrap_or(0),
+        std::fs::metadata(tarball).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()).unwrap_or(0));
+    if std::fs::read_to_string(&penanda).map(|t| t.trim() == sidik).unwrap_or(false) {
+        return None;
+    }
+    let _g = app.td_extract_lock.lock().unwrap();
+    if let Some(b) = find_tinydroid_raw(app) { return Some(b); }
+    match ekstrak_tinydroid_paket(app, tarball) {
+        Ok(bin) => {
+            let _ = std::fs::remove_file(&penanda);
+            Some(bin)
+        }
+        Err(e) => {
+            eprintln!("AsterOS: ekstrak otomatis Tinydroid gagal: {}", e);
+            let _ = std::fs::create_dir_all(app.data.join("packages"));
+            let _ = std::fs::write(&penanda, &sidik);
+            None
+        }
+    }
+}
+fn td_format_biner(bin: &Path) -> &'static str {
+    let mut kepala = [0u8; 4];
+    if let Ok(mut f) = std::fs::File::open(bin) {
+        use std::io::Read as _;
+        if f.read_exact(&mut kepala).is_ok() {
+            if &kepala == b"\x7fELF" { return "elf"; }
+            if &kepala[..2] == b"MZ" { return "pe"; }
+            if kepala == [0xcf, 0xfa, 0xed, 0xfe] || kepala == [0xfe, 0xed, 0xfa, 0xcf] {
+                return "mach-o";
+            }
+        }
+    }
+    "tidak dikenal"
+}
+fn td_bisa_jalan(bin: Option<&Path>) -> (bool, Option<String>) {
+    let platform = platform_host();
+    if platform == "android" {
+        return (false, Some(
+            "Tinydroid tidak bisa berjalan native di HP Android; APK di HP dipasang lewat installer Android, bukan Tinydroid.".into()));
+    }
+    let Some(bin) = bin else { return (false, None) };
+    let format = td_format_biner(bin);
+    match (platform.as_str(), format) {
+        ("linux", "elf") | ("windows", "pe") | ("macos", "mach-o") => (true, None),
+        ("windows", "elf") => (false, Some(
+            "Biner Tinydroid terdeteksi adalah biner Linux (ELF), tidak bisa dijalankan native di Windows; pasang aset Windows resmi 0.11.1 lewat POST /api/android/tinydroid/install.".into())),
+        ("linux", "pe") => (false, Some(
+            "Biner Tinydroid terdeteksi adalah executable Windows (PE), tidak bisa dijalankan native di Linux.".into())),
+        _ => (false, Some(format!(
+            "Format biner Tinydroid ({}) tidak cocok dengan platform {}.", format, platform))),
+    }
+}
+fn td_job_terakhir(app: &App) -> Value {
+    let mut jobs = app.jobs.lock().unwrap();
+    match jobs.iter_mut().rev().find(|j| j.spec.jenis == "tinydroid") {
+        Some(j) => job_json(j),
+        None => Value::Null,
+    }
 }
 fn tinydroid_version(bin: &Path) -> String {
-    if let Some(grand) = bin.parent().and_then(|p| p.parent()) {
-        if let Ok(rd) = std::fs::read_dir(grand) {
+    // ASTEROS-BUNDEL.txt di folder biner (nama berkas bundel tanpa versi:
+    // tinydroid / tinydroid.exe; versi dibaca dari berkas ini).
+    let mut dir_bundel = bin.parent().map(|p| p.to_path_buf());
+    for _ in 0..2 {
+        let Some(d) = dir_bundel.clone() else { break };
+        if let Ok(teks) = std::fs::read_to_string(d.join("ASTEROS-BUNDEL.txt")) {
+            for line in teks.lines() {
+                if line.to_lowercase().starts_with("versi tinydroid") {
+                    if let Some(v) = line.split(':').nth(1) {
+                        let v: String = v.trim().chars()
+                            .take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+                        if !v.is_empty() {
+                            return v.trim_end_matches('.').to_string();
+                        }
+                    }
+                }
+            }
+        }
+        dir_bundel = d.parent().map(|p| p.to_path_buf());
+    }
+    // Penanda bundel AsterOS di folder biner (ditulis saat install).
+    if let Some(dir) = bin.parent() {
+        let penanda = read_json_file(&dir.join(".asteros-tinydroid.json"), json!({}));
+        if let Some(v) = penanda["versi"].as_str() {
+            if !v.is_empty() { return v.to_string(); }
+        }
+    }
+    let nama = bin.file_name().map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(i) = nama.find("tinydroid-v") {
+        let v: String = nama[i + 11..].chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        if !v.is_empty() { return v.trim_end_matches('.').to_string(); }
+    }
+    let mut dir = bin.parent().map(|p| p.to_path_buf());
+    for _ in 0..3 {
+        let Some(d) = dir.clone() else { break };
+        if let Ok(rd) = std::fs::read_dir(&d) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if let Some(i) = n.find("tinydroid-v") {
                     let v: String = n[i + 11..].chars()
                         .take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-                    if !v.is_empty() { return v; }
+                    if !v.is_empty() { return v.trim_end_matches('.').to_string(); }
                 }
             }
         }
+        dir = d.parent().map(|p| p.to_path_buf());
     }
     String::new()
 }
+/* Biner terdeteksi lebih baru dari bundel 0.11.1 (0.11.4+ PolyForm
+   Noncommercial): AsterOS menggantinya dengan bundel Apache 0.11.1
+   lewat endpoint install, bukan membundel yang PolyForm. */
+fn td_versi_lebih_baru_dari_bundel(versi: &str) -> bool {
+    let bagian = |v: &str| v.split('.')
+        .map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (a, b) = (bagian(versi), bagian(TD_VERSI));
+    if a.is_empty() || versi.is_empty() { return false; }
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y { return x > y; }
+    }
+    false
+}
 fn tinydroid_status(app: &App) -> Value {
     let bin = find_tinydroid(app);
-    let mut td = app.td.lock().unwrap();
-    let berjalan = match td.child.as_mut() {
-        Some(c) => matches!(c.try_wait(), Ok(None)),
-        None => false,
+    let platform = platform_host();
+    let didukung = platform != "android";
+    let (bisa_jalan, alasan_tidak_bisa) = td_bisa_jalan(bin.as_deref());
+    let tarball = if bin.is_none() {
+        td_tarball_candidates(app).first()
+            .map(|p| p.to_string_lossy().into_owned())
+    } else { None };
+    let (berjalan, pid, last, log) = {
+        let mut td = app.td.lock().unwrap();
+        let berjalan = match td.child.as_mut() {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => false,
+        };
+        if !berjalan { td.child = None; }
+        let pid = if berjalan { td.child.as_ref().map(|c| c.id()) } else { None };
+        let log: Vec<String> = td.log.lock().unwrap().iter().rev().take(12)
+            .cloned().collect::<Vec<_>>().into_iter().rev().collect();
+        (berjalan, pid, td.last.clone(), log)
     };
-    if !berjalan { td.child = None; }
-    let pid = if berjalan { td.child.as_ref().map(|c| c.id()) } else { None };
     let port = tinydroid_port(app);
-    let log: Vec<String> = td.log.lock().unwrap().iter().rev().take(12)
-        .cloned().collect::<Vec<_>>().into_iter().rev().collect();
-    let catatan = if bin.is_none() {
-        "Biner Tinydroid tidak ditemukan. Taruh di workspace/tinydroid/ atau set ASTER_TINYDROID ke path binernya."
+    let job_install = td_job_terakhir(app);
+    let sedang_install = job_install["status"].as_str() == Some("mengunduh");
+    let versi_terdeteksi = bin.as_ref().map(|b| tinydroid_version(b)).unwrap_or_default();
+    let perlu_ganti_bundel = bin.is_some()
+        && td_versi_lebih_baru_dari_bundel(&versi_terdeteksi);
+    let ada_aset = td_aset_platform().is_some();
+    let bisa_install = didukung && ada_aset && (bin.is_none() || perlu_ganti_bundel);
+    let catatan = if !didukung {
+        "Tinydroid tidak bisa berjalan native di HP Android, jadi paketnya tidak diunduh di sini. APK dipasang lewat installer Android HP; Tinydroid dipakai di AsterOS desktop (Linux/Windows)."
+            .to_string()
+    } else if sedang_install {
+        "Paket Tinydroid 0.11.1 sedang diunduh; progress asli ada di jobInstall (dan GET /api/downloads).".into()
+    } else if perlu_ganti_bundel {
+        format!("Tinydroid {} terdeteksi, tetapi bundel AsterOS adalah 0.11.1 (Apache 2.0) karena 0.11.4+ berlisensi PolyForm Noncommercial (tidak ada 0.11.2/0.11.3). Tombol Pasang Tinydroid (POST /api/android/tinydroid/install) mengunduh paket bundel v0.1.2 dan memasangnya di data/packages/tinydroid.", versi_terdeteksi)
+    } else if bin.is_none() && !ada_aset {
+        format!("Belum ada aset resmi Tinydroid 0.11.1 untuk platform {}; biner manual bisa ditunjuk lewat ASTER_TINYDROID.", platform)
+    } else if bin.is_none() {
+        "Biner Tinydroid belum terpasang. Tombol Pasang Tinydroid (POST /api/android/tinydroid/install) mengunduh paket bundel AsterOS v0.1.2 (Tinydroid 0.11.1 Apache 2.0, biner Linux+Windows), memverifikasi sha256, mengekstrak ke data/packages/tinydroid beserta LICENSE.txt+NOTICE.txt, lalu terdeteksi otomatis.".into()
+    } else if !bisa_jalan {
+        alasan_tidak_bisa.clone().unwrap_or_default()
     } else if berjalan {
-        "Tinydroid berjalan; layar Android di urlLayar, adb di 127.0.0.1:5555."
-    } else if td.last["ok"] == json!(false) {
-        "Tinydroid terdeteksi tapi start terakhir ditolak/gagal — lihat alasan asli di percobaanTerakhir."
+        "Tinydroid berjalan; layar Android di urlLayar, adb di 127.0.0.1:5555.".into()
+    } else if last["ok"] == json!(false) {
+        "Tinydroid terdeteksi tapi start terakhir ditolak/gagal — lihat alasan asli di percobaanTerakhir.".into()
     } else {
-        "Tinydroid terdeteksi, belum dijalankan. Tombol Pasang & jalankan memanggilnya sungguhan."
+        "Tinydroid terdeteksi, belum dijalankan. Tombol Pasang & jalankan memanggilnya sungguhan.".into()
     };
     json!({"terintegrasi": true, "terdeteksi": bin.is_some(), "api": 30,
-        "versi": bin.as_ref().map(|b| tinydroid_version(b)).unwrap_or_default(),
+        "platform": platform, "didukungPlatform": didukung,
+        "bisaInstall": bisa_install,
+        "perluInstall": bisa_install,
+        "perluGantiBundel": perlu_ganti_bundel,
+        "versiBundel": TD_VERSI, "lisensiBundel": TD_LISENSI,
+        "lisensi": if perlu_ganti_bundel { "PolyForm-Noncommercial (terdeteksi); bundel AsterOS Apache-2.0" } else { TD_LISENSI },
+        "bisaDijalankan": bisa_jalan,
+        "alasanTidakBisa": alasan_tidak_bisa,
+        "formatBiner": bin.as_ref().map(|b| td_format_biner(b)),
+        "paket": td_paket_info(),
+        "jobInstall": job_install,
+        "endpointInstall": "/api/android/tinydroid/install",
+        "tarballDitemukan": tarball,
+        "versi": versi_terdeteksi,
         "biner": bin.as_ref().map(|b| b.to_string_lossy().into_owned()),
         "berjalan": berjalan, "pid": pid, "port": port,
         "urlLayar": if berjalan { json!(format!("http://127.0.0.1:{}/", port)) } else { Value::Null },
-        "percobaanTerakhir": td.last, "log": log, "catatan": catatan,
+        "percobaanTerakhir": last, "log": log, "catatan": catatan,
         "pengaturan": os_settings(app)["android"],
         "diterapkanSaatStart": ["--serve (servePort)","--adb (adbPort)","--sim","--locale","--share","--net"],
         "hanyaSaran": {"resolusi": os_settings(app)["android"]["resolusi"],
             "dpi": os_settings(app)["android"]["dpi"],
             "ramSaranMiB": os_settings(app)["android"]["ramSaranMiB"],
             "catatan": "flag resolusi/DPI/RAM Tinydroid tidak terdokumentasi yang kami ketahui — tersimpan sebagai saran, TIDAK diklaim diterapkan"}})
+}
+/* Kontrak POST /api/android/tinydroid/install:
+   - Android (HP): 409 {ok:false, error, ...status} — tidak mengunduh.
+   - Sudah terdeteksi 0.11.1: 200 {ok:true, sudahTerpasang:true, job:null, tinydroid:status}
+   - Terdeteksi >0.11.1 (PolyForm): tetap 202, bundel Apache 0.11.1 dipasang menggantikan
+   - Job unduhan sedang jalan: 202 {ok:true, job, tinydroid:status}
+   - Job baru dibuat: 202 {ok:true, job, tinydroid:status}; progress job
+     sama seperti download manager (GET /api/downloads, status.jobInstall):
+     {id,nama,jenis:"tinydroid",status:"mengunduh|selesai|gagal|dibatalkan",
+      terunduh,total,persen,kecepatanBps,etaDetik,error,berkas,sha256}.
+     Selesai = sha256 cocok + terekstrak ke data/packages/tinydroid +
+     terdeteksi (status.terdeteksi=true). Gagal = job.error alasan asli,
+     .part dipertahankan untuk resume (POST /api/downloads/resume). */
+fn install_tinydroid(app: &Arc<App>) -> (u16, Value) {
+    if !tinydroid_didukung() {
+        let status = tinydroid_status(app);
+        return (409, merge(json!({"ok": false,
+            "error": "Tinydroid tidak bisa berjalan native di HP Android; paket tidak diunduh di sini.",
+            "job": Value::Null}), status));
+    }
+    let Some((berkas_aset, url_aset, ukuran_aset, sha_aset)) = td_aset_platform()
+    else {
+        let status = tinydroid_status(app);
+        return (409, merge(json!({"ok": false,
+            "error": format!("belum ada aset resmi Tinydroid {} untuk platform {}",
+                TD_VERSI, platform_host()),
+            "job": Value::Null}), status));
+    };
+    if let Some(bin) = find_tinydroid(app) {
+        let versi = tinydroid_version(&bin);
+        if !td_versi_lebih_baru_dari_bundel(&versi) {
+            return (200, json!({"ok": true, "sudahTerpasang": true,
+                "versi": if versi.is_empty() { TD_VERSI.to_string() } else { versi },
+                "lisensi": TD_LISENSI,
+                "biner": bin.to_string_lossy(), "job": Value::Null,
+                "tinydroid": tinydroid_status(app)}));
+        }
+        // Biner >0.11.1 (PolyForm) terdeteksi: lanjut unduh bundel
+        // Apache 0.11.1 ke data/packages (diprioritaskan pencarian).
+    }
+    // Job yang sedang jalan: kembalikan job yang sama (idempoten).
+    {
+        let mut jobs = app.jobs.lock().unwrap();
+        if let Some(j) = jobs.iter_mut().rev()
+            .find(|j| j.spec.jenis == "tinydroid" && j.status == "mengunduh") {
+            let job = job_json(j);
+            drop(jobs);
+            return (202, json!({"ok": true, "job": job,
+                "tinydroid": tinydroid_status(app)}));
+        }
+    }
+    // Paket bundel lokal sudah ada (unduhan installer / installer/dist /
+    // data/packages): ekstrak langsung, tidak unduh ulang. Ini juga
+    // jalur mengganti biner lama >0.11.1 yang terdeteksi di tempat lain.
+    let _ = std::fs::remove_file(app.data.join("packages/.tinydroid-extract-gagal"));
+    if let Some(bin) = find_tinydroid(app) {
+        if !td_versi_lebih_baru_dari_bundel(&tinydroid_version(&bin)) {
+            return (200, json!({"ok": true, "sudahTerpasang": true,
+                "dariPaketLokal": true, "versi": TD_VERSI, "lisensi": TD_LISENSI,
+                "biner": bin.to_string_lossy(),
+                "job": Value::Null, "tinydroid": tinydroid_status(app)}));
+        }
+    }
+    for tarball in td_tarball_candidates(app) {
+        let _g = app.td_extract_lock.lock().unwrap();
+        match ekstrak_tinydroid_paket(app, &tarball) {
+            Ok(bin) => {
+                return (200, json!({"ok": true, "sudahTerpasang": true,
+                    "dariPaketLokal": true, "paketLokal": tarball.to_string_lossy(),
+                    "versi": TD_VERSI, "lisensi": TD_LISENSI,
+                    "biner": bin.to_string_lossy(),
+                    "job": Value::Null, "tinydroid": tinydroid_status(app)}));
+            }
+            Err(e) => {
+                eprintln!("AsterOS: ekstrak paket Tinydroid lokal {} gagal: {}",
+                    tarball.display(), e);
+            }
+        }
+    }
+    // Manifest/checksum: coba aset rilis v0.11.1 dari GitHub API zhinea
+    // (digest sha256 resmi); gagal/rate-limit -> checksum SHA256SUMS
+    // tertanam di atas. Env override mirror lokal/pengujian:
+    // ASTER_TINYDROID_URL/_SHA256/_UKURAN.
+    let (mut url, mut total, mut sha) = (url_aset, ukuran_aset, sha_aset);
+    let mut sumber_manifest = "checksum paket bundel v0.1.2 (tertanam)";
+    if std::env::var("ASTER_TINYDROID_URL").is_err() {
+        if let Ok(r) = curl_fetch(
+            "https://api.github.com/repos/Ruselmi/asteros/releases/tags/v0.1.2",
+            "GET", None, 4 * 1024 * 1024, true, 8) {
+            if r.code == 200 {
+                if let Ok(d) = serde_json::from_slice::<Value>(&r.body) {
+                    if let Some(aset) = d["assets"].as_array().and_then(|a| a.iter()
+                        .find(|x| x["name"].as_str() == Some(berkas_aset.as_str()))) {
+                        if let Some(u) = aset["browser_download_url"].as_str() {
+                            url = u.to_string();
+                        }
+                        if let Some(n) = aset["size"].as_u64() { if n > 0 { total = n; } }
+                        if let Some(digest) = aset["digest"].as_str() {
+                            if let Some(h) = digest.strip_prefix("sha256:") {
+                                if sha256_valid(h) { sha = h.to_lowercase(); }
+                            }
+                        }
+                        sumber_manifest = "GitHub API Ruselmi/asteros v0.1.2 (digest aset bundel)";
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(u) = std::env::var("ASTER_TINYDROID_URL") {
+        if u.starts_with("http://") || u.starts_with("https://") {
+            url = u;
+            sumber_manifest = "ASTER_TINYDROID_URL (mirror lokal)";
+        }
+    }
+    if let Ok(h) = std::env::var("ASTER_TINYDROID_SHA256") {
+        if sha256_valid(h.trim()) { sha = h.trim().to_lowercase(); }
+    }
+    if let Ok(n) = std::env::var("ASTER_TINYDROID_UKURAN") {
+        if let Ok(n) = n.trim().parse::<u64>() { if n > 0 { total = n; } }
+    }
+    let (dest, part, berkas) = spec_dasar(app, "tinydroid", &berkas_aset);
+    let job = buat_job(app, DlSpec {
+        id: String::new(),
+        tampil: format!("Tinydroid {} (Android API 30)", TD_VERSI),
+        jenis: "tinydroid".into(), url, total, sha256: Some(sha),
+        package_id: None, versi: TD_VERSI.into(), dest, part, berkas,
+        sumber: "Paket bundel AsterOS v0.1.2 (Tinydroid 0.11.1 Apache 2.0 dari zhinea/tinydroid)".into(),
+        ikon: String::new(),
+        catatan: format!("lisensi {}; sha256 diverifikasi ({}); selesai unduh langsung diekstrak aman ke data/packages/tinydroid beserta LICENSE.txt+NOTICE.txt resmi",
+            TD_LISENSI, sumber_manifest),
+    });
+    (202, json!({"ok": true, "job": job, "tinydroid": tinydroid_status(app)}))
 }
 fn http_get_ok(port: u16) -> bool {
     let addr = format!("127.0.0.1:{}", port);
@@ -658,6 +1561,21 @@ fn http_get_ok(port: u16) -> bool {
     }
     false
 }
+/* Sehat = /api/health menjawab identitas asteros-backend, bukan
+   sekadar port terbuka (aplikasi lain bisa menduduki port itu). */
+fn backend_health_ok(port: u16) -> bool {
+    let addr = format!("127.0.0.1:{}", port);
+    let Ok(mut s) = TcpStream::connect_timeout(
+        &addr.parse().unwrap(), Duration::from_millis(800)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+    if s.write_all(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = s.take(65536).read_to_string(&mut buf);
+    buf.contains("\"app\": \"asteros-backend\"")
+        || buf.contains("\"app\":\"asteros-backend\"")
+}
 fn start_tinydroid(app: &App, apk: Option<&Path>) -> Value {
     {
         let td = app.td.lock().unwrap();
@@ -672,19 +1590,35 @@ fn start_tinydroid(app: &App, apk: Option<&Path>) -> Value {
     let bin = match find_tinydroid(app) {
         Some(b) => b,
         None => {
-            let alasan = "biner Tinydroid tidak ditemukan (set ASTER_TINYDROID)";
+            let alasan = if tinydroid_didukung() {
+                "biner Tinydroid belum terpasang — pasang dulu lewat POST /api/android/tinydroid/install"
+            } else {
+                "Tinydroid tidak bisa berjalan native di HP Android"
+            };
             app.td.lock().unwrap().last = json!({"ok": false, "waktu": iso_now(),
                 "apk": apk.map(|p| p.to_string_lossy().into_owned()), "alasan": alasan});
             return merge(json!({"ok": false, "error": alasan}), tinydroid_status(app));
         }
     };
+    let (bisa_jalan, alasan_tidak_bisa) = td_bisa_jalan(Some(&bin));
+    if !bisa_jalan {
+        let alasan = alasan_tidak_bisa
+            .unwrap_or_else(|| "Tinydroid tidak bisa dijalankan di platform ini".into());
+        app.td.lock().unwrap().last = json!({"ok": false, "waktu": iso_now(),
+            "apk": apk.map(|p| p.to_string_lossy().into_owned()), "alasan": alasan});
+        return merge(json!({"ok": false, "error": alasan}), tinydroid_status(app));
+    }
     let port = tinydroid_port(app);
     let set = os_settings(app);
     let a = &set["android"];
     let share_rel = a["share"].as_str().unwrap_or("").trim_start_matches('/');
     let share_dir = if share_rel.is_empty() { app.data.clone() }
         else { app.data.join(share_rel) };
-    let mut args: Vec<String> = vec!["--serve".into(), port.to_string(), "--net".into(),
+    // Catatan: --no-stats TIDAK ada di Tinydroid 0.11.1 (biner menolak
+    // "unknown option --no-stats", terverifikasi di VM; statistik harian
+    // + flag itu baru di versi lebih baru). Jangan ditambahkan.
+    let mut args: Vec<String> = vec!["--serve".into(), port.to_string(),
+        "--net".into(),
         "--adb".into(), a["adbPort"].as_i64().unwrap_or(5555).to_string(),
         "--sim".into(), a["sim"].as_str().unwrap_or("id").into(),
         "--locale".into(), a["locale"].as_str().unwrap_or("id-ID").into(),
@@ -1230,7 +2164,7 @@ fn game_optimize(app: &App, on: bool, target: Option<&str>, nama: Option<&str>) 
                     nama.map(|n| format!("nice -n -5 {}", n)) } else { None },
                 "catatan": "nice diterapkan di perintah terminal guest; GUI Linux belum ada display server"},
             "tinydroid": {"resolusiSaran": "1280x720", "dpiSaran": 240,
-                "catatan": "SARAN tersimpan saja: flag resolusi/DPI Tinydroid v0.11.5 tidak terdokumentasi yang kami ketahui, tidak diklaim diterapkan"},
+                "catatan": "SARAN tersimpan saja: flag resolusi/DPI Tinydroid v0.11.1 tidak terdokumentasi yang kami ketahui, tidak diklaim diterapkan"},
             "jujur": "Tidak ada overclock, governor CPU, atau tweak kernel dari browser/backend."});
         ensure_data(app);
         write_json_file(&profile_file, &profil);
@@ -1452,22 +2386,39 @@ fn ensure_sidecar(app: &App) -> R<u16> {
     if sidecar_running(app) { return Ok(app.sidecar_port); }
     let server = app.root.join("backend/server.mjs");
     let node = std::env::var("ASTER_NODE").unwrap_or_else(|_| "node".into());
-    let mut child = Command::new(&node)
-        .arg(&server)
+    ensure_data(app);
+    let log_path = app.data.join("backend-sidecar.log");
+    let log = std::fs::OpenOptions::new().create(true).append(true)
+        .open(&log_path).ok();
+    let log_err = log.as_ref().and_then(|f| f.try_clone().ok());
+    let mut cmd = Command::new(&node);
+    cmd.arg(&server)
         .env("PORT", app.sidecar_port.to_string())
+        .env("ASTER_ROOT", &app.root)
+        .env("ASTER_DATA", &app.data)
+        .env("ASTER_PLATFORM", platform_host())
+        .env("ASTER_SIDECAR", "1")
         .current_dir(&app.root)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .spawn().map_err(|e| ApiErr(503,
-            format!("sidecar Node (unkernel) gagal jalan: {} — pasang Node.js atau set ASTER_NODE", e)))?;
+        .stdin(Stdio::null())
+        .stdout(log.map(Stdio::from).unwrap_or_else(Stdio::null))
+        .stderr(log_err.map(Stdio::from).unwrap_or_else(Stdio::null));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| ApiErr(503,
+        format!("sidecar Node (unkernel) gagal jalan: {} — pasang Node.js atau set ASTER_NODE (log: {})",
+            e, log_path.display())))?;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return err(503, "sidecar Node keluar sebelum siap (port internal dipakai?)");
         }
-        if http_get_ok(app.sidecar_port) { break; }
+        if backend_health_ok(app.sidecar_port) { break; }
         if Instant::now() > deadline {
             let _ = child.kill();
-            return err(503, "sidecar Node tidak siap dalam 15 detik");
+            return err(503, "sidecar Node tidak siap dalam 15 detik (lihat data/backend-sidecar.log)");
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -1663,7 +2614,7 @@ fn sha256_valid(s: &str) -> bool {
 /* HEAD content-length asli (0 bila server tidak memberi / gagal). */
 fn head_ukuran(url: &str) -> u64 {
     let out = Command::new("curl")
-        .args(["-sI", "-L", "--max-time", "15", "-A", "AsterOS/0.1.1", url])
+        .args(["-sI", "-L", "--max-time", "15", "-A", "AsterOS/0.1.2", url])
         .output();
     let out = match out { Ok(o) => o, Err(_) => return 0 };
     let teks = String::from_utf8_lossy(&out.stdout);
@@ -1708,7 +2659,16 @@ fn job_terunduh(job: &DlJob) -> u64 {
         return std::fs::metadata(&job.spec.dest).map(|m| m.len())
             .unwrap_or(job.spec.total);
     }
-    std::fs::metadata(&job.spec.part).map(|m| m.len()).unwrap_or(0)
+    let part = std::fs::metadata(&job.spec.part).map(|m| m.len()).unwrap_or(0);
+    if part == 0 && job.spec.total > 0 {
+        // .part sudah di-rename ke tujuan, job sedang verifikasi/ekstrak:
+        // progress tetap 100%, bukan turun ke 0.
+        if std::fs::metadata(&job.spec.dest).map(|m| m.len()).unwrap_or(0)
+            == job.spec.total {
+            return job.spec.total;
+        }
+    }
+    part
 }
 fn sample_job(job: &mut DlJob) {
     let bytes = job_terunduh(job);
@@ -1774,6 +2734,28 @@ fn job_selesai(app: &Arc<App>, spec: &DlSpec, gen: u64) {
     let ukuran = std::fs::metadata(&spec.dest).map(|m| m.len()).unwrap_or(0);
     let nama_file = spec.dest.file_name().map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    if spec.jenis == "tinydroid" {
+        // Unduhan selesai + sha256 cocok (finalisasi_part): ekstrak aman
+        // ke data/packages/tinydroid dan pastikan terdeteksi. Ekstrak
+        // gagal = job gagal dengan alasan asli, bukan "selesai" palsu.
+        match ekstrak_tinydroid_paket(app, &spec.dest) {
+            Ok(bin) => {
+                add_notif(app, "Tinydroid terpasang",
+                    &format!("Paket resmi terekstrak, biner terdeteksi di {}. APK sekarang bisa dijalankan dari jendela Android.", bin.display()),
+                    "android");
+            }
+            Err(e) => {
+                job_gagal(app, spec, gen, format!(
+                    "paket Tinydroid terunduh tetapi ekstrak gagal: {}", e));
+                return;
+            }
+        }
+        set_job(app, &spec.id, gen, |j| {
+            j.status = "selesai".into(); j.error = None; j.kecepatan = 0;
+            if j.spec.total == 0 { j.spec.total = ukuran; }
+        });
+        return;
+    }
     let is_apk = nama_file.to_lowercase().ends_with(".apk");
     if is_apk && spec.jenis != "update" {
         let buf = std::fs::read(&spec.dest).unwrap_or_default();
@@ -1784,19 +2766,33 @@ fn job_selesai(app: &Arc<App>, spec: &DlSpec, gen: u64) {
                 "APK terunduh tidak valid (bukan zip/AndroidManifest); berkas dihapus, unduh ulang untuk mencoba lagi".into());
             return;
         }
-        let mut entry = json!({"nama": nama_file, "ukuran": ukuran,
-            "sumber": spec.sumber, "versi": spec.versi,
+        let meta = apkmeta::apk_meta_file(&spec.dest);
+        let package_id = if !meta.package_id.is_empty() { meta.package_id.clone() }
+            else { spec.package_id.clone().unwrap_or_default() };
+        let label = label_terbaik(&meta, &spec.tampil, &package_id, &nama_file);
+        let versi = if !meta.versi.is_empty() { meta.versi.clone() }
+            else { spec.versi.clone() };
+        let id_app = if package_id.is_empty() { stem_berkas(&nama_file) }
+            else { package_id.clone() };
+        let ikon = {
+            let dari_apk = simpan_ikon_apk(app, &id_app, &meta);
+            if dari_apk.is_empty() { spec.ikon.clone() } else { dari_apk }
+        };
+        let mut entry = json!({"nama": nama_file, "label": label,
+            "ukuran": ukuran,
+            "sumber": spec.sumber, "versi": versi,
             "status": "antre — siap dipasang ke Tinydroid", "info": info, "catatan": spec.catatan,
             "ditambah": iso_now()});
-        if let Some(pid) = &spec.package_id { entry["packageId"] = json!(pid); }
+        if !package_id.is_empty() { entry["packageId"] = json!(package_id); }
         queue_add(app, entry);
         register_app(app, json!({
-            "id": spec.package_id.clone().unwrap_or_else(|| stem_berkas(&nama_file)),
-            "nama": spec.tampil, "jenis": "android",
-            "packageId": spec.package_id.clone().map(Value::String).unwrap_or(Value::Null),
-            "versi": spec.versi, "ukuran": ukuran, "ikon": spec.ikon,
+            "id": id_app,
+            "nama": label, "label": label, "jenis": "android",
+            "packageId": if package_id.is_empty() { Value::Null } else { json!(package_id) },
+            "versi": versi, "ukuran": ukuran, "ikon": ikon,
             "status": "antre — siap dipasang ke Tinydroid",
             "sumber": spec.sumber, "berkas": spec.berkas, "url": spec.url, "catatan": spec.catatan,
+            "labelDicek": true, "metaApkUkuran": ukuran,
             "ditambah": iso_now()}));
         add_notif(app, &format!("Unduhan selesai: {}", spec.tampil),
             "APK asli terunduh, masuk antrean Tinydroid dan registry aplikasi.", "unduhan");
@@ -1856,7 +2852,7 @@ fn run_download(app: Arc<App>, spec: DlSpec, gen: u64) {
     }
     let child = Command::new("curl")
         .args(["-sS", "-L", "-f", "-C", "-", "--connect-timeout", "15",
-               "-A", "AsterOS/0.1.1", "-o", &spec.part.to_string_lossy(), &spec.url])
+               "-A", "AsterOS/0.1.2", "-o", &spec.part.to_string_lossy(), &spec.url])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
         .spawn();
     let mut child = match child {
@@ -1924,6 +2920,7 @@ fn buat_job(app: &Arc<App>, mut spec: DlSpec) -> Value {
 fn spec_dasar(app: &App, jenis: &str, nama_file: &str) -> (PathBuf, PathBuf, String) {
     let sub = match jenis {
         "fdroid" | "microg" | "aurora" | "fdroid-app" => "APK",
+        "tinydroid" => "packages",
         "update" => "updates",
         _ => if nama_file.to_lowercase().ends_with(".apk") { "APK" } else { "Unduhan" },
     };
@@ -2000,6 +2997,7 @@ fn buat_unduhan(app: &Arc<App>, b: &Value) -> R<Value> {
     let jenis = b["jenis"].as_str().unwrap_or("");
     let nama_in = b["nama"].as_str().unwrap_or("").trim().to_string();
     match jenis {
+        "tinydroid" => Ok(install_tinydroid(app).1),
         "microg" => {
             let jobs = jobs_microg(app)?;
             Ok(json!({"ok": true, "job": jobs[0].clone(), "jobs": jobs}))
@@ -2062,7 +3060,7 @@ fn buat_unduhan(app: &Arc<App>, b: &Value) -> R<Value> {
             });
             Ok(json!({"ok": true, "job": job}))
         }
-        _ => err(400, "jenis harus fdroid|fdroid-app|microg|aurora|update|url"),
+        _ => err(400, "jenis harus fdroid|fdroid-app|microg|aurora|tinydroid|update|url"),
     }
 }
 
@@ -2090,6 +3088,9 @@ fn normalisasi_app(mut a: Value) -> Value {
     if a.get("sumber").is_none() { a["sumber"] = json!(""); }
     if a.get("berkas").is_none() { a["berkas"] = json!(""); }
     if a.get("url").is_none() { a["url"] = json!(""); }
+    if a["label"].as_str().unwrap_or("").is_empty() {
+        a["label"] = a["nama"].clone();
+    }
     a
 }
 fn register_app(app: &App, entry: Value) {
@@ -2115,7 +3116,11 @@ fn installed_apps(app: &App) -> Vec<Value> {
         let ukuran = std::fs::metadata(app.data.join("APK").join(&nama_file))
             .map(|m| m.len()).unwrap_or_else(|_| q["ukuran"].as_u64().unwrap_or(0));
         let entry = normalisasi_app(json!({
-            "id": id, "nama": pid.clone().unwrap_or_else(|| stem_berkas(&nama_file)),
+            "id": id,
+            "nama": q["label"].as_str().filter(|l| !l.trim().is_empty())
+                .map(|l| l.to_string())
+                .or_else(|| pid.as_deref().and_then(nama_dikenal).map(|n| n.to_string()))
+                .unwrap_or_else(|| pid.clone().unwrap_or_else(|| stem_berkas(&nama_file))),
             "jenis": "android",
             "packageId": pid.map(Value::String).unwrap_or(Value::Null),
             "versi": q["versi"].as_str().unwrap_or(""), "ukuran": ukuran,
@@ -2142,6 +3147,110 @@ fn installed_apps(app: &App) -> Vec<Value> {
             None => { registry.push(entry); berubah = true; }
         }
     }
+    // Perbaiki registry lama yang namanya masih package/stem berkas:
+    // parse ulang APK di data/APK (label+ikon+package+versi asli).
+    // Sekali diperbaiki ditandai labelDicek+metaApkUkuran supaya APK
+    // besar tidak diparse ulang tiap daftar diminta.
+    let mut antrean = read_queue(app);
+    let mut antrean_berubah = false;
+    for entry in registry.iter_mut() {
+        let berkas = entry["berkas"].as_str().unwrap_or("").to_string();
+        let nama_file = berkas.rsplit('/').next().unwrap_or("").to_string();
+        if !nama_file.to_lowercase().ends_with(".apk") { continue; }
+        let apk_path = app.data.join("APK").join(&nama_file);
+        let Ok(md) = std::fs::metadata(&apk_path) else { continue };
+        let nama = entry["nama"].as_str().unwrap_or("").to_string();
+        let nama_buruk = nama.is_empty()
+            || nama == entry["id"].as_str().unwrap_or("")
+            || nama == entry["packageId"].as_str().unwrap_or("\0")
+            || nama == stem_berkas(&nama_file)
+            || valid_package_id(&nama);
+        let sudah_dicek = entry["labelDicek"] == json!(true)
+            && entry["metaApkUkuran"].as_u64() == Some(md.len());
+        if sudah_dicek && !nama_buruk { continue; }
+        if !nama_buruk && !entry["ikon"].as_str().unwrap_or("").is_empty()
+            && entry["packageId"].is_string() && sudah_dicek { continue; }
+        let meta = apkmeta::apk_meta_file(&apk_path);
+        let package_id = if !meta.package_id.is_empty() { meta.package_id.clone() }
+            else { entry["packageId"].as_str().unwrap_or("").to_string() };
+        let label = label_terbaik(&meta, &nama, &package_id, &nama_file);
+        if entry["nama"].as_str() != Some(label.as_str()) {
+            entry["nama"] = json!(label);
+            berubah = true;
+        }
+        entry["label"] = json!(label);
+        if !package_id.is_empty()
+            && entry["packageId"].as_str() != Some(package_id.as_str()) {
+            entry["packageId"] = json!(package_id);
+            berubah = true;
+        }
+        if !meta.versi.is_empty() && entry["versi"].as_str() != Some(meta.versi.as_str()) {
+            entry["versi"] = json!(meta.versi);
+            berubah = true;
+        }
+        let id_app = entry["id"].as_str().unwrap_or("").to_string();
+        let ikon = simpan_ikon_apk(app,
+            if package_id.is_empty() { &id_app } else { &package_id }, &meta);
+        if !ikon.is_empty() && entry["ikon"].as_str() != Some(ikon.as_str()) {
+            entry["ikon"] = json!(ikon);
+            berubah = true;
+        }
+        if entry["ukuran"].as_u64() != Some(md.len()) {
+            entry["ukuran"] = json!(md.len());
+            berubah = true;
+        }
+        if !sudah_dicek {
+            entry["labelDicek"] = json!(true);
+            entry["metaApkUkuran"] = json!(md.len());
+            berubah = true;
+        }
+        for q in antrean.iter_mut() {
+            if q["nama"].as_str() == Some(nama_file.as_str())
+                && q["label"].as_str() != Some(label.as_str()) {
+                q["label"] = json!(label);
+                if !package_id.is_empty() { q["packageId"] = json!(package_id); }
+                antrean_berubah = true;
+            }
+        }
+    }
+    // APK di data/APK yang belum ada di registry/antrean (mis. disalin
+    // manual): daftarkan dengan label aslinya.
+    {
+        let berkas_ada: Vec<String> = registry.iter()
+            .filter_map(|x| x["berkas"].as_str().map(|b| b.to_string())).collect();
+        if let Ok(rd) = std::fs::read_dir(app.data.join("APK")) {
+            let mut berkas_apk: Vec<PathBuf> = rd.flatten().map(|e| e.path())
+                .filter(|p| p.extension().map(|e| e.to_string_lossy().to_lowercase() == "apk")
+                    .unwrap_or(false)).collect();
+            berkas_apk.sort();
+            for apk_path in berkas_apk {
+                let nama_file = apk_path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let berkas = format!("APK/{}", nama_file);
+                if berkas_ada.contains(&berkas) { continue; }
+                let meta = apkmeta::apk_meta_file(&apk_path);
+                let package_id = meta.package_id.clone();
+                let id = if package_id.is_empty() { stem_berkas(&nama_file) }
+                    else { package_id.clone() };
+                if registry.iter().any(|x| x["id"].as_str() == Some(id.as_str())) {
+                    continue;
+                }
+                let label = label_terbaik(&meta, "", &package_id, &nama_file);
+                let ukuran = std::fs::metadata(&apk_path).map(|m| m.len()).unwrap_or(0);
+                let ikon = simpan_ikon_apk(app, &id, &meta);
+                registry.push(normalisasi_app(json!({
+                    "id": id, "nama": label, "label": label, "jenis": "android",
+                    "packageId": if package_id.is_empty() { Value::Null }
+                        else { json!(package_id) },
+                    "versi": meta.versi, "ukuran": ukuran, "ikon": ikon,
+                    "status": "antre — siap dipasang ke Tinydroid",
+                    "sumber": "data/APK", "berkas": berkas, "url": "",
+                    "labelDicek": true, "metaApkUkuran": ukuran})));
+                berubah = true;
+            }
+        }
+    }
+    if antrean_berubah { write_queue(app, &antrean); }
     if berubah { write_registry(app, &registry); }
     let mut out: Vec<Value> = registry.into_iter().map(normalisasi_app).collect();
     let ada = |out: &Vec<Value>, id: &str| out.iter().any(|x| x["id"].as_str() == Some(id));
@@ -2213,6 +3322,10 @@ fn hapus_installed(app: &App, id: &str) -> R<Value> {
                 let nama_file = berkas.rsplit('/').next().unwrap_or("").to_string();
                 if !nama_file.is_empty() {
                     let _ = std::fs::remove_file(app.data.join("APK").join(&nama_file));
+                    for ext in ["png", "webp", "jpg"] {
+                        let _ = std::fs::remove_file(
+                            app.data.join("icons").join(format!("{}.{}", id, ext)));
+                    }
                     let q: Vec<Value> = read_queue(app).into_iter()
                         .filter(|x| x["nama"].as_str() != Some(&nama_file)).collect();
                     write_queue(app, &q);
@@ -2265,7 +3378,7 @@ fn curl_headers_fetch(url: &str, etag: Option<&str>) -> Result<CurlHeaders, Stri
     let mut cmd = Command::new("curl");
     cmd.args(["-sS", "-L", "--max-time", "20", "--max-filesize", "8388608",
               "-D", &tmp_h.to_string_lossy(), "-o", &tmp_b.to_string_lossy(),
-              "-w", "%{http_code}", "-A", "AsterOS/0.1.1",
+              "-w", "%{http_code}", "-A", "AsterOS/0.1.2",
               "-H", "Accept: application/vnd.github+json"]);
     if let Some(e) = etag { cmd.args(["-H", &format!("If-None-Match: {}", e)]); }
     cmd.arg(url);
@@ -2534,6 +3647,276 @@ fn mime_of(nama: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
+/* ---------- alpine-android: Linux + Droiduin (jalur Android utama) ----------
+   Rootfs Alpine x86_64 + glibc + OpenJDK + Droiduin API 35 + cage headless.
+   Frame JPEG diteruskan ke jendela AsterOS; input klik/sentuh/keyboard
+   ditulis ke FIFO sesi. Di Windows butuh lapisan Linux (WSL2/container);
+   di HP ARM tidak bisa (x86_64 saja) — dilaporkan jujur di status. */
+fn du_rootfs(app: &App) -> Option<PathBuf> {
+    let mut kandidat: Vec<PathBuf> = vec![];
+    if let Ok(v) = std::env::var("ASTER_ALPINE_ANDROID") {
+        kandidat.push(PathBuf::from(v));
+    }
+    kandidat.push(app.data.join("packages/alpine-android/rootfs"));
+    kandidat.push(app.root.join("alpine-android/rootfs"));
+    kandidat.into_iter()
+        .find(|r| r.join("usr/lib/droiduin/bin/droiduin").exists())
+}
+fn du_berjalan(app: &App) -> bool {
+    let mut du = app.du.lock().unwrap();
+    match du.child.as_mut() {
+        Some(c) => match c.try_wait() {
+            Ok(Some(_)) => { du.child = None; du.mulai = None; false }
+            Ok(None) => true,
+            Err(_) => false,
+        },
+        None => false,
+    }
+}
+fn du_status(app: &App) -> Value {
+    let rootfs = du_rootfs(app);
+    let berjalan = du_berjalan(app);
+    let du = app.du.lock().unwrap();
+    let log: Vec<String> = du.log.lock().unwrap().iter().rev().take(30)
+        .cloned().collect::<Vec<_>>().into_iter().rev().collect();
+    let frame = rootfs.as_ref().map(|r| r.join("run/asteros/frame.jpg"));
+    let frame_ada = frame.as_ref().map(|f| f.exists()).unwrap_or(false);
+    let frame_ukuran = frame.as_ref()
+        .and_then(|f| std::fs::metadata(f).ok()).map(|m| m.len()).unwrap_or(0);
+    let fps = {
+        let ft = du.frame_terakhir.lock().unwrap();
+        let dt = ft.1.elapsed().as_secs_f64();
+        if ft.2 > 1 && dt > 0.0 { (ft.2 as f64 / dt * 10.0).round() / 10.0 } else { 0.0 }
+    };
+    json!({
+        "mesin": "Droiduin", "api": 35, "android": "15",
+        "lisensi": "Apache-2.0 (Droiduin)",
+        "platformHost": platform_host(),
+        "didukung": cfg!(target_os = "linux"),
+        "terpasang": rootfs.is_some(),
+        "rootfs": rootfs.as_ref().map(|r| r.display().to_string()),
+        "berjalan": berjalan,
+        "paket": du.paket, "lebar": du.lebar, "tinggi": du.tinggi,
+        "frameAda": frame_ada, "frameUkuran": frame_ukuran,
+        "frameFpsTerukur": fps,
+        "log": log,
+        "catatan": if !cfg!(target_os = "linux") {
+            "alpine-android butuh host Linux x86_64 (di Windows lewat WSL2/container Linux; HP ARM tidak bisa). Jalur Android di platform ini tetap Tinydroid."
+        } else if rootfs.is_none() {
+            "Paket alpine-android belum terpasang. Pasang paket opsionalnya (rootfs Alpine+Droiduin) ke data/packages/alpine-android, atau set ASTER_ALPINE_ANDROID ke folder rootfs."
+        } else if berjalan {
+            "Sesi Droiduin berjalan; frame diteruskan ke jendela AsterOS."
+        } else {
+            "Rootfs alpine-android terdeteksi; pilih APK lalu Jalankan."
+        }})
+}
+fn du_mount(rootfs: &Path) {
+    // /proc + /dev/shm + device dasar; butuh root/capability di host Linux.
+    // Kegagalan tidak fatal di sini: sesi akan melaporkan error aslinya.
+    let _ = std::fs::create_dir_all(rootfs.join("proc"));
+    let _ = std::fs::create_dir_all(rootfs.join("dev/shm"));
+    let jalan = |args: &[&str]| {
+        let _ = Command::new("mount").args(args)
+            .stdout(Stdio::null()).stderr(Stdio::null()).status();
+    };
+    jalan(&["-t", "proc", "proc", &rootfs.join("proc").display().to_string()]);
+    for d in ["null", "zero", "full", "random", "urandom", "tty"] {
+        let target = rootfs.join("dev").join(d);
+        let _ = std::fs::File::create(&target);
+        jalan(&["--bind", &format!("/dev/{}", d), &target.display().to_string()]);
+    }
+    jalan(&["-t", "tmpfs", "tmpfs", &rootfs.join("dev/shm").display().to_string()]);
+}
+fn du_start(app: &App, apk_nama: &str, paket: &str, lebar: i64, tinggi: i64) -> Value {
+    if !cfg!(target_os = "linux") {
+        return json!({"ok": false, "error":
+            "alpine-android butuh host Linux x86_64 (Windows: WSL2/container).",
+            "droiduin": du_status(app)});
+    }
+    let Some(rootfs) = du_rootfs(app) else {
+        return json!({"ok": false, "error":
+            "paket alpine-android belum terpasang (rootfs tidak ditemukan)",
+            "droiduin": du_status(app)});
+    };
+    if du_berjalan(app) {
+        return json!({"ok": true, "sudahJalan": true, "droiduin": du_status(app)});
+    }
+    // Salin skrip sesi terbaru ke rootfs (backend boleh lebih baru dari paket).
+    for nama in ["session.sh", "input-dispatch.sh"] {
+        let src = app.root.join("alpine-android/scripts").join(nama);
+        if src.exists() {
+            let dst = rootfs.join("opt/asteros-android").join(nama);
+            let _ = std::fs::create_dir_all(dst.parent().unwrap());
+            let _ = std::fs::copy(&src, &dst);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dst,
+                    std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+    let target = if !apk_nama.is_empty() {
+        let nama = apk_nama.rsplit(['\\', '/']).next().unwrap_or("");
+        if !nama.to_lowercase().ends_with(".apk") {
+            return json!({"ok": false, "error": "nama APK tidak valid"});
+        }
+        let src = app.data.join("APK").join(nama);
+        if !src.exists() {
+            return json!({"ok": false, "error":
+                format!("berkas APK tidak ada di data/APK: {}", nama)});
+        }
+        let _ = std::fs::create_dir_all(rootfs.join("tmp"));
+        if let Err(e) = std::fs::copy(&src, rootfs.join("tmp/aster.apk")) {
+            return json!({"ok": false, "error": format!("gagal menyalin APK: {}", e)});
+        }
+        "/tmp/aster.apk".to_string()
+    } else if valid_package_id(paket) {
+        paket.to_string()
+    } else {
+        return json!({"ok": false, "error": "isi nama APK di antrean atau packageId"});
+    };
+    du_mount(&rootfs);
+    let lebar = lebar.clamp(240, 2560);
+    let tinggi = tinggi.clamp(240, 2560);
+    let mut cmd = Command::new("chroot");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0); // stop membunuh seluruh grup (cage+droiduin+grim)
+    }
+    cmd.arg(&rootfs)
+        .arg("/opt/asteros-android/session.sh")
+        .arg(&target)
+        .arg(format!("{}x{}", lebar, tinggi))
+        .env("FRAME_INTERVAL", "0.08")
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let log = Arc::new(Mutex::new(Vec::<String>::new()));
+            for aliran in [child.stdout.take().map(|x| Box::new(x) as Box<dyn Read + Send>),
+                           child.stderr.take().map(|x| Box::new(x) as Box<dyn Read + Send>)] {
+                if let Some(r) = aliran {
+                    let log2 = log.clone();
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(r).lines().map_while(Result::ok) {
+                            let mut v = log2.lock().unwrap();
+                            v.push(line);
+                            if v.len() > 200 { v.drain(0..100); }
+                        }
+                    });
+                }
+            }
+            {
+                let mut du = app.du.lock().unwrap();
+                du.child = Some(child);
+                du.log = log;
+                du.paket = if paket.is_empty() { apk_nama.to_string() } else { paket.to_string() };
+                du.lebar = lebar; du.tinggi = tinggi;
+                du.mulai = Some(Instant::now());
+                *du.frame_terakhir.lock().unwrap() = (0, Instant::now(), 0);
+            }
+            // Tunggu frame pertama (install DEX bisa lama) maks 90 dtk.
+            let frame = rootfs.join("run/asteros/frame.jpg");
+            let batas = Instant::now() + Duration::from_secs(90);
+            loop {
+                if frame.exists()
+                    && std::fs::metadata(&frame).map(|m| m.len()).unwrap_or(0) > 4000 {
+                    break;
+                }
+                if !du_berjalan(app) || Instant::now() > batas { break; }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let jalan = du_berjalan(app);
+            json!({"ok": jalan,
+                "error": if jalan { Value::Null } else {
+                    json!("sesi Droiduin berhenti sebelum frame pertama; lihat log") },
+                "droiduin": du_status(app)})
+        }
+        Err(e) => json!({"ok": false,
+            "error": format!("gagal menjalankan chroot sesi: {} (butuh root/capability di host Linux)", e),
+            "droiduin": du_status(app)}),
+    }
+}
+fn du_input(app: &App, b: &Value) -> R<Value> {
+    let Some(rootfs) = du_rootfs(app) else {
+        return err(404, "paket alpine-android belum terpasang");
+    };
+    if !du_berjalan(app) { return err(409, "sesi Droiduin belum jalan"); }
+    let jenis = b["jenis"].as_str().unwrap_or("");
+    let baris = match jenis {
+        "tap" | "move" => {
+            let x = b["x"].as_i64().unwrap_or(-1);
+            let y = b["y"].as_i64().unwrap_or(-1);
+            let (w, h) = { let du = app.du.lock().unwrap(); (du.lebar, du.tinggi) };
+            if x < 0 || y < 0 || x >= w || y >= h {
+                return err(400, "koordinat di luar layar Android");
+            }
+            format!("{} {} {}", jenis, x, y)
+        }
+        "swipe" => {
+            let g = |k: &str| b[k].as_i64().unwrap_or(-1);
+            format!("swipe {} {} {} {} {}", g("x1"), g("y1"), g("x2"), g("y2"),
+                b["ms"].as_i64().unwrap_or(300).clamp(50, 3000))
+        }
+        "key" => {
+            let k = b["key"].as_str().unwrap_or("");
+            if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return err(400, "nama tombol tidak valid");
+            }
+            format!("key {}", k)
+        }
+        "type" => {
+            let t = b["teks"].as_str().unwrap_or("");
+            if t.is_empty() || t.len() > 500 || t.contains(['\n', '\r']) {
+                return err(400, "teks tidak valid");
+            }
+            format!("type {}", t)
+        }
+        "resize" => {
+            let w = b["lebar"].as_i64().unwrap_or(0).clamp(240, 2560);
+            let h = b["tinggi"].as_i64().unwrap_or(0).clamp(240, 2560);
+            let mut du = app.du.lock().unwrap();
+            du.lebar = w; du.tinggi = h;
+            format!("resize {} {}", w, h)
+        }
+        _ => return err(400, "jenis input tidak dikenal"),
+    };
+    let fifo = rootfs.join("run/asteros/input");
+    // FIFO: buka nonblocking agar backend tidak menggantung bila sesi mati.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true)
+            .custom_flags(libc::O_NONBLOCK).open(&fifo)
+            .map_err(|e| ApiErr(502, format!("FIFO input tidak bisa dibuka: {}", e)))?;
+        writeln!(f, "{}", baris)
+            .map_err(|e| ApiErr(502, format!("gagal menulis input: {}", e)))?;
+    }
+    #[cfg(not(unix))]
+    { return err(501, "input Droiduin hanya di host Linux"); }
+    Ok(json!({"ok": true, "perintah": baris}))
+}
+fn du_frame(app: &App) -> R<Resp> {
+    let Some(rootfs) = du_rootfs(app) else {
+        return err(404, "paket alpine-android belum terpasang");
+    };
+    let frame = rootfs.join("run/asteros/frame.jpg");
+    let buf = std::fs::read(&frame)
+        .map_err(|_| ApiErr(404, "frame Android belum ada".into()))?;
+    if buf.len() < 100 { return err(404, "frame Android belum siap"); }
+    {
+        let du = app.du.lock().unwrap();
+        let mut ft = du.frame_terakhir.lock().unwrap();
+        ft.2 += 1;
+        if ft.1.elapsed() > Duration::from_secs(10) {
+            *ft = (0, Instant::now(), 1);
+        }
+    }
+    Ok((200, "image/jpeg".into(), buf,
+        vec![("Cache-Control".into(), "no-store".into())]))
+}
+
 fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
     let (m, p) = (req.method.as_str(), req.path.as_str());
     // Endpoint unkernel -> sidecar Node (lazy).
@@ -2587,7 +3970,10 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
             Ok((200, "text/html; charset=utf-8".into(), buf, vec![]))
         }
         ("GET", "/api/health") => Ok(json_resp(200, json!({
-            "ok": true, "app": "asteros-backend", "versi": versi_saat_ini()}))),
+            "ok": true, "app": "asteros-backend", "versi": versi_saat_ini(),
+            "platform": platform_host(), "port": app.port,
+            "pid": std::process::id(),
+            "tinydroidVersiBundel": TD_VERSI, "tinydroidLisensi": TD_LISENSI}))),
         ("GET", "/api/downloads") => {
             let mut jobs = app.jobs.lock().unwrap();
             let list: Vec<Value> = jobs.iter_mut().map(|j| job_json(j)).collect();
@@ -2595,6 +3981,30 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
         }
         ("GET", "/api/apps/installed") =>
             Ok(json_resp(200, json!({"apps": installed_apps(app)}))),
+        ("GET", "/api/apps/icon") => {
+            // Ikon asli hasil ekstrak APK (data/icons/<id>.png|webp|jpg).
+            let id = req.q("id");
+            if id.is_empty() || !id.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                || id.contains("..") {
+                return err(400, "id ikon tidak valid");
+            }
+            let mut hasil = None;
+            for (ext, mime) in [("png", "image/png"), ("webp", "image/webp"),
+                                ("jpg", "image/jpeg")] {
+                let path = app.data.join("icons").join(format!("{}.{}", id, ext));
+                if let Ok(buf) = std::fs::read(&path) {
+                    hasil = Some((200, mime.to_string(), buf,
+                        vec![("Cache-Control".to_string(),
+                              "public, max-age=86400".to_string())]));
+                    break;
+                }
+            }
+            match hasil {
+                Some(r) => Ok(r),
+                None => err(404, "ikon tidak ditemukan"),
+            }
+        }
         ("GET", "/api/update/check") =>
             Ok(json_resp(200, update_check(app, req.q("force") == "1"))),
         ("GET", "/api/status") => Ok(json_resp(200, status(app))),
@@ -2734,6 +4144,9 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
         }
         ("GET", "/api/android/tinydroid/status") =>
             Ok(json_resp(200, tinydroid_status(app))),
+        ("GET", "/api/android/droiduin/status") =>
+            Ok(json_resp(200, du_status(app))),
+        ("GET", "/api/android/droiduin/frame") => du_frame(app),
         ("GET", "/api/android") => {
             let mut antrean = read_queue(app);
             for a in antrean.iter_mut() {
@@ -2749,6 +4162,7 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
             let ada_microg = !microg_apk.is_empty();
             Ok(json_resp(200, json!({
                 "tinydroid": tinydroid_status(app),
+                "droiduin": du_status(app),
                 "jaringan": {"hostDariApk":"10.0.2.2","backendDariApk":"http://10.0.2.2:8787",
                     "adb":"127.0.0.1:5555","folderBersama":"/sdcard/Computer",
                     "catatan":"APK -> backend AsterOS lewat 10.0.2.2:8787 (/api/status, /api/exec, /api/files). Container Alpine hidup di unkernel, jadi APK tidak menembak IP container langsung; backend yang meneruskan."},
@@ -2978,6 +4392,37 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
             std::fs::write(&abs, &req.body).map_err(|e| ApiErr(500, e.to_string()))?;
             Ok(json_resp(200, json!({"ok": true, "path": rel, "ukuran": req.body.len()})))
         }
+        ("POST", "/api/android/droiduin/start") => {
+            let b = req.json().unwrap_or(json!({}));
+            let r = du_start(app,
+                b["nama"].as_str().unwrap_or(""),
+                b["packageId"].as_str().unwrap_or(""),
+                b["lebar"].as_i64().unwrap_or(540),
+                b["tinggi"].as_i64().unwrap_or(960));
+            Ok(json_resp(if r["ok"] == json!(true) { 200 } else { 502 }, r))
+        }
+        ("POST", "/api/android/droiduin/stop") => {
+            let mut du = app.du.lock().unwrap();
+            if let Some(mut c) = du.child.take() {
+                #[cfg(unix)]
+                unsafe { libc::kill(-(c.id() as i32), libc::SIGTERM); }
+                std::thread::sleep(Duration::from_millis(400));
+                #[cfg(unix)]
+                unsafe { libc::kill(-(c.id() as i32), libc::SIGKILL); }
+                let _ = c.kill();
+            }
+            du.mulai = None;
+            drop(du);
+            Ok(json_resp(200, json!({"ok": true, "droiduin": du_status(app)})))
+        }
+        ("POST", "/api/android/droiduin/input") => {
+            let b = req.json()?;
+            Ok(json_resp(200, du_input(app, &b)?))
+        }
+        ("POST", "/api/android/tinydroid/install") => {
+            let (code, r) = install_tinydroid(app);
+            Ok(json_resp(code, r))
+        }
         ("POST", "/api/android/tinydroid/start") => {
             let r = start_tinydroid(app, None);
             Ok(json_resp(if r["ok"] == json!(true) { 200 } else { 502 }, r))
@@ -3033,17 +4478,30 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
             let (abs, _) = safe_path(app, &format!("APK/{}", nama))?;
             std::fs::write(&abs, &req.body).map_err(|e| ApiErr(500, e.to_string()))?;
             let info = parse_apk(&req.body);
-            let antrean = queue_add(app, json!({"nama": nama,
+            let meta = apkmeta::apk_meta_buf(&req.body);
+            let package_id = meta.package_id.clone();
+            let label = label_terbaik(&meta, "", &package_id, &nama);
+            let id_app = if package_id.is_empty() { stem_berkas(&nama) }
+                else { package_id.clone() };
+            let ikon = simpan_ikon_apk(app, &id_app, &meta);
+            let mut qentry = json!({"nama": nama, "label": label,
                 "ukuran": req.body.len(), "sumber": "sideload",
+                "versi": meta.versi,
                 "status": "antre — siap dipasang ke Tinydroid", "info": info,
-                "ditambah": iso_now()}));
+                "ditambah": iso_now()});
+            if !package_id.is_empty() { qentry["packageId"] = json!(package_id); }
+            let antrean = queue_add(app, qentry);
             register_app(app, json!({
-                "id": stem_berkas(&nama), "nama": stem_berkas(&nama),
-                "jenis": "android", "packageId": Value::Null, "versi": "",
-                "ukuran": req.body.len(), "ikon": "",
+                "id": id_app, "nama": label, "label": label,
+                "jenis": "android",
+                "packageId": if package_id.is_empty() { Value::Null }
+                    else { json!(package_id) },
+                "versi": meta.versi,
+                "ukuran": req.body.len(), "ikon": ikon,
                 "status": "antre — siap dipasang ke Tinydroid",
                 "sumber": "sideload", "berkas": format!("APK/{}", nama),
-                "url": "", "ditambah": iso_now()}));
+                "url": "", "labelDicek": true,
+                "metaApkUkuran": req.body.len(), "ditambah": iso_now()}));
             add_notif(app, &format!("APK {} masuk antrean", nama),
                 "Tersimpan persisten; pasang dari jendela Android.", "android");
             Ok(json_resp(200, json!({"ok": true, "nama": nama,
@@ -3352,7 +4810,7 @@ fn handle_conn(app: Arc<App>, mut stream: TcpStream) {
     let reason = match code {
         200 => "OK", 400 => "Bad Request", 403 => "Forbidden",
         404 => "Not Found", 405 => "Method Not Allowed",
-        409 => "Conflict", 413 => "Payload Too Large",
+        202 => "Accepted", 409 => "Conflict", 413 => "Payload Too Large",
         502 => "Bad Gateway", 503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
@@ -3388,30 +4846,57 @@ fn main() {
     });
     let data = std::env::var("ASTER_DATA").map(PathBuf::from)
         .unwrap_or_else(|_| root.join("data"));
-    let port: u16 = std::env::var("PORT").ok()
-        .and_then(|v| v.parse().ok()).unwrap_or(8787);
+    // Host (Tauri/Android) menyetel PORT eksplisit dan mengelola fallback
+    // sendiri; jalan manual tanpa PORT: coba 8787..=8796 supaya backend
+    // tetap on walau 8787 diduduki aplikasi lain.
+    let port_env: Option<u16> = std::env::var("PORT").ok()
+        .and_then(|v| v.parse().ok());
     let sidecar_port: u16 = std::env::var("ASTER_NODE_PORT").ok()
         .and_then(|v| v.parse().ok()).unwrap_or(18787);
     let os_awal = sanitize_os(&read_json_file(&data.join("os-settings.json"), json!({})));
     let ram_awal = os_awal["linux"]["ramMiB"].as_i64().unwrap_or(256);
     let mode_awal = os_awal["linux"]["ramMode"].as_str().unwrap_or("manual").to_string();
+    let (listener, port) = {
+        let kandidat: Vec<u16> = match port_env {
+            Some(p) => vec![p],
+            None => (8787..=8796).collect(),
+        };
+        let mut hasil = None;
+        let mut terakhir = String::new();
+        for p in kandidat {
+            match TcpListener::bind(("127.0.0.1", p)) {
+                Ok(l) => { hasil = Some((l, p)); break; }
+                Err(e) => terakhir = format!("bind 127.0.0.1:{} gagal: {}", p, e),
+            }
+        }
+        hasil.unwrap_or_else(|| panic!("{}", terakhir))
+    };
     let app = Arc::new(App {
-        root, data, sidecar_port,
+        root, data, port, sidecar_port,
         sidecar: Mutex::new(None),
         td: Mutex::new(TdState {
             child: None,
             log: Arc::new(Mutex::new(vec![])),
             last: Value::Null,
         }),
+        du: Mutex::new(DuState { child: None,
+            log: Arc::new(Mutex::new(vec![])), paket: String::new(),
+            lebar: 540, tinggi: 960, mulai: None,
+            frame_terakhir: Mutex::new((0, Instant::now(), 0)) }),
         ram_cache: Mutex::new((ram_awal, mode_awal)),
         containers_cache: Mutex::new(None),
         jobs: Mutex::new(vec![]),
         registry_lock: Mutex::new(()),
+        td_extract_lock: Mutex::new(()),
         mulai: Instant::now(),
     });
     ensure_data(&app);
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .unwrap_or_else(|e| panic!("bind 127.0.0.1:{} gagal: {}", port, e));
+    // Berkas port: host/shell/manual bisa menemukan backend yang benar
+    // (identitas + port + pid), bukan menebak 8787.
+    write_json_file(&app.data.join("backend-port.json"), &json!({
+        "app": "asteros-backend", "versi": versi_saat_ini(),
+        "platform": platform_host(), "port": port,
+        "pid": std::process::id(), "mulaiPada": iso_now()}));
     println!("AsterOS backend Rust: http://127.0.0.1:{}/  (COOP/COEP, terminal asli via sidecar Node lazy, data persisten)", port);
     for stream in listener.incoming() {
         if let Ok(s) = stream {

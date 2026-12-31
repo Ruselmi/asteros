@@ -6,10 +6,11 @@
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { readFileSync, createReadStream, statSync, writeFileSync, mkdirSync } from "node:fs";
-import { readFile, readdir, stat, mkdir, writeFile, rm, realpath, rename, cp, access, open } from "node:fs/promises";
+import { readFile, readdir, stat, mkdir, writeFile, rm, realpath, rename, cp, access, open, chmod, symlink } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { createHash } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { constants as fsConstants } from "node:fs";
@@ -17,7 +18,8 @@ import { dirname, join, resolve, sep, extname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostLive, storageInfo, parseGuestMonitor } from "./monitor-live.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = process.env.ASTER_ROOT ? resolve(process.env.ASTER_ROOT)
+  : join(dirname(fileURLToPath(import.meta.url)), "..");
 const shellFile = join(root, "shell", "index.html");
 const optDir = join(root, "buildroot", "overlay", "opt");
 const asterNetFile = join(root, "buildroot", "overlay", "etc", "aster-net");
@@ -535,7 +537,7 @@ async function evaluateRamAuto() {
 /* ---------- filesystem persisten bersama ---------- */
 async function ensureData() {
   await mkdir(dataDir, { recursive: true });
-  for (const d of ["Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video", "updates"])
+  for (const d of ["Dokumen", "Unduhan", "Musik", "Gambar", "APK", "Video", "updates", "packages", "icons"])
     await mkdir(join(dataDir, d), { recursive: true });
 }
 function safePath(rel) {
@@ -669,7 +671,319 @@ function parseApk(buf) {
     if (/^META-INF\/.+\.(RSA|DSA|EC|SF)$/i.test(name)) info.tandaTangan.push(name);
     off += 46 + nameLen + extraLen + commentLen;
   }
+  // Label/package/versi asli dari AndroidManifest biner + resources.arsc.
+  const meta = apkMetaBuf(buf);
+  info.label = meta.label;
+  info.packageId = meta.packageId || null;
+  info.versi = meta.versi;
+  info.versionCode = meta.versionCode;
+  info.ikonPath = meta.ikonPath;
   return info;
+}
+
+/* ---------- metadata APK asli (AXML + resources.arsc) ----------
+   Paritas backend-rust/src/apkmeta.rs: label literal & label resource
+   (@string/app_name), ikon raster densitas tertinggi, package/versi.
+   Berkas di disk dibaca per rentang (tail+central dir+entri), APK
+   100 MB tidak dimuat utuh hanya untuk labelnya. */
+function zipEntriesDariCentral(cd, jumlah) {
+  const out = [];
+  let off = 0;
+  for (let n = 0; n < jumlah && off + 46 <= cd.length; n++) {
+    if (cd.readUInt32LE(off) !== 0x02014b50) break;
+    const nl = cd.readUInt16LE(off + 28), el = cd.readUInt16LE(off + 30),
+      cl = cd.readUInt16LE(off + 32);
+    out.push({ nama: cd.toString("utf8", off + 46, off + 46 + nl),
+      metode: cd.readUInt16LE(off + 10),
+      kompres: cd.readUInt32LE(off + 20), ukuran: cd.readUInt32LE(off + 24),
+      mode: cd.readUInt32LE(off + 38) >>> 16,
+      lokal: cd.readUInt32LE(off + 42) });
+    off += 46 + nl + el + cl;
+  }
+  return out;
+}
+function cariEocd(tail) {
+  for (let i = tail.length - 22; i >= 0; i--)
+    if (tail.readUInt32LE(i) === 0x06054b50)
+      return { jumlah: tail.readUInt16LE(i + 10),
+        cdUkuran: tail.readUInt32LE(i + 12), cdOffset: tail.readUInt32LE(i + 16) };
+  return null;
+}
+function ekstrakEntriDariBuf(buf, e, maks) {
+  if (!e || e.ukuran > maks || e.lokal + 30 > buf.length) return null;
+  if (buf.readUInt32LE(e.lokal) !== 0x04034b50) return null;
+  const mulai = e.lokal + 30 + buf.readUInt16LE(e.lokal + 26)
+    + buf.readUInt16LE(e.lokal + 28);
+  const mentah = buf.subarray(mulai, mulai + e.kompres);
+  try {
+    if (e.metode === 0) return Buffer.from(mentah);
+    if (e.metode === 8) return inflateRawSync(mentah, { maxOutputLength: maks });
+  } catch {}
+  return null;
+}
+function stringPool(b, o) {
+  const out = [];
+  if (o + 28 > b.length) return out;
+  const hs = b.readUInt16LE(o + 2), jumlah = b.readUInt32LE(o + 8),
+    flags = b.readUInt32LE(o + 16), mulai = b.readUInt32LE(o + 20);
+  const utf8 = !!(flags & 0x100);
+  for (let i = 0; i < jumlah; i++) {
+    const rel = b.readUInt32LE(o + hs + i * 4);
+    let p = o + mulai + rel;
+    if (utf8) {
+      const bacaLen = () => {
+        let v = b[p++];
+        if (v & 0x80) v = ((v & 0x7f) << 8) | b[p++];
+        return v;
+      };
+      bacaLen();
+      const len = bacaLen();
+      out.push(b.toString("utf8", p, p + len));
+    } else {
+      let len = b.readUInt16LE(p); p += 2;
+      if (len & 0x8000) { len = ((len & 0x7fff) << 16) | b.readUInt16LE(p); p += 2; }
+      out.push(b.toString("utf16le", p, p + len * 2));
+    }
+  }
+  return out;
+}
+function parseAxml(b) {
+  const elemen = [];
+  let strings = [], resmap = [];
+  let o = b.length >= 4 ? b.readUInt16LE(2) : 8;
+  while (o + 8 <= b.length) {
+    const tipe = b.readUInt16LE(o), ukuran = b.readUInt32LE(o + 4);
+    if (ukuran < 8) break;
+    if (tipe === 0x0001) strings = stringPool(b, o);
+    else if (tipe === 0x0180) {
+      resmap = [];
+      for (let i = 0; i < (ukuran - 8) / 4; i++)
+        resmap.push(b.readUInt32LE(o + 8 + i * 4));
+    } else if (tipe === 0x0102) {
+      const nama = strings[b.readUInt32LE(o + 20)] || "";
+      const astart = b.readUInt16LE(o + 24),
+        asize = Math.max(20, b.readUInt16LE(o + 26)),
+        acount = b.readUInt16LE(o + 28);
+      const attrs = [];
+      for (let i = 0; i < acount; i++) {
+        const a = o + 16 + astart + i * asize;
+        if (a + 20 > b.length) break;
+        const an = b.readUInt32LE(a + 4), raw = b.readUInt32LE(a + 8);
+        attrs.push({ nama: strings[an] || "", resId: resmap[an] || 0,
+          raw: raw === 0xffffffff ? null : (strings[raw] ?? null),
+          tipe: b[a + 15], data: b.readUInt32LE(a + 16) });
+      }
+      elemen.push({ nama, attrs });
+    }
+    o += ukuran;
+  }
+  return elemen;
+}
+function parseArsc(b) {
+  const arsc = { global: [], nilai: new Map() };
+  let o = b.length >= 4 ? b.readUInt16LE(2) : 12;
+  while (o + 8 <= b.length) {
+    const tipe = b.readUInt16LE(o), hs = b.readUInt16LE(o + 2),
+      ukuran = b.readUInt32LE(o + 4);
+    if (ukuran < 8) break;
+    if (tipe === 0x0001) arsc.global = stringPool(b, o);
+    else if (tipe === 0x0200) {
+      const pid = b.readUInt32LE(o + 8);
+      let p = o + hs;
+      const akhir = Math.min(o + ukuran, b.length);
+      while (p + 8 <= akhir) {
+        const t = b.readUInt16LE(p), ths = b.readUInt16LE(p + 2),
+          tsz = b.readUInt32LE(p + 4);
+        if (tsz < 8) break;
+        if (t === 0x0201) { // ResTable_type (spec = 0x0202)
+          const tid = b[p + 8], flags = b[p + 9],
+            ec = b.readUInt32LE(p + 12), es = b.readUInt32LE(p + 16),
+            cfg = p + 20;
+          const bahasa = b.toString("ascii", cfg + 8, cfg + 10)
+            .replace(/\0/g, "");
+          const densitas = cfg + 16 <= b.length ? b.readUInt16LE(cfg + 14) : 0;
+          const entri = [];
+          if (flags & 0x01) { // sparse
+            for (let i = 0; i < ec; i++) {
+              const q = p + ths + i * 4;
+              entri.push([b.readUInt16LE(q), b.readUInt16LE(q + 2) * 4]);
+            }
+          } else if (flags & 0x02) { // offset16
+            for (let i = 0; i < ec; i++) {
+              const off = b.readUInt16LE(p + ths + i * 2);
+              if (off !== 0xffff) entri.push([i, off * 4]);
+            }
+          } else {
+            for (let i = 0; i < ec; i++) {
+              const off = b.readUInt32LE(p + ths + i * 4);
+              if (off !== 0xffffffff) entri.push([i, off]);
+            }
+          }
+          for (const [idx, off] of entri) {
+            const e = p + es + off;
+            if (e + 16 > b.length) continue;
+            if (b.readUInt16LE(e + 2) & 0x0001) continue; // complex/map
+            const kunci = pid + "/" + tid + "/" + idx;
+            if (!arsc.nilai.has(kunci)) arsc.nilai.set(kunci, []);
+            arsc.nilai.get(kunci).push({ bahasa, densitas,
+              tipe: b[e + 11], data: b.readUInt32LE(e + 12) });
+          }
+        }
+        p += tsz;
+      }
+    }
+    o += ukuran;
+  }
+  return arsc;
+}
+function arscResolusi(arsc, resId, kedalaman = 0) {
+  if (kedalaman > 5) return [];
+  const kunci = (resId >>> 24) + "/" + ((resId >>> 16) & 0xff) + "/" + (resId & 0xffff);
+  const out = [];
+  for (const n of arsc.nilai.get(kunci) || []) {
+    if (n.tipe === 0x03)
+      out.push({ bahasa: n.bahasa, densitas: n.densitas,
+        nilai: arsc.global[n.data] || "" });
+    else if (n.tipe === 0x01)
+      for (const r of arscResolusi(arsc, n.data, kedalaman + 1))
+        out.push({ bahasa: r.bahasa || n.bahasa,
+          densitas: r.densitas || n.densitas, nilai: r.nilai });
+  }
+  return out;
+}
+function metaDariManifestArsc(manifest, arscBuf) {
+  const meta = { packageId: "", label: "", versi: "", versionCode: 0,
+    ikonPath: "", ikonBytes: null, ikonMime: "" };
+  if (!manifest) return meta;
+  let labelRes = 0, ikonRes = 0;
+  for (const { nama, attrs } of parseAxml(manifest)) {
+    for (const a of attrs) {
+      if (nama === "manifest" && a.nama === "package") meta.packageId = a.raw || "";
+      else if (nama === "manifest" && a.nama === "versionName") meta.versi = a.raw || "";
+      else if (nama === "manifest" && a.nama === "versionCode") meta.versionCode = a.data;
+      else if (nama === "application" && a.nama === "label") {
+        if (a.tipe === 0x01) labelRes = a.data;
+        else if (a.raw) meta.label = a.raw.trim();
+      } else if (nama === "application" && (a.nama === "icon" || a.nama === "roundIcon")) {
+        if (a.tipe === 0x01 && (!ikonRes || a.nama === "icon")) ikonRes = a.data;
+        else if (a.raw && !meta.ikonPath) meta.ikonPath = a.raw;
+      }
+      if (nama === "application" && a.resId === 0x01010001 && a.tipe === 0x01)
+        labelRes = a.data;
+      if (nama === "application" && a.resId === 0x01010002 && a.tipe === 0x01)
+        ikonRes = a.data;
+    }
+  }
+  if (arscBuf) {
+    const arsc = parseArsc(arscBuf);
+    if (!meta.label && labelRes) {
+      const skor = bahasa => bahasa === "id" || bahasa === "in" ? 0
+        : bahasa === "" ? 1 : bahasa === "en" ? 2 : 3;
+      const kandidat = arscResolusi(arsc, labelRes)
+        .filter(k => k.nilai.trim())
+        .sort((x, y) => skor(x.bahasa) - skor(y.bahasa));
+      if (kandidat.length) meta.label = kandidat[0].nilai.trim();
+    }
+    if (ikonRes) {
+      const kandidat = arscResolusi(arsc, ikonRes)
+        .filter(k => /\.(png|webp|jpe?g)$/i.test(k.nilai))
+        .sort((x, y) => (y.densitas || 160) - (x.densitas || 160));
+      if (kandidat.length) meta.ikonPath = kandidat[0].nilai;
+    }
+  }
+  return meta;
+}
+function lengkapiIkonMeta(meta, bytes) {
+  if (bytes && bytes.length) {
+    meta.ikonBytes = bytes;
+    meta.ikonMime = /\.webp$/i.test(meta.ikonPath) ? "image/webp"
+      : /\.jpe?g$/i.test(meta.ikonPath) ? "image/jpeg" : "image/png";
+  }
+  return meta;
+}
+function apkMetaBuf(buf) {
+  const kosong = { packageId: "", label: "", versi: "", versionCode: 0,
+    ikonPath: "", ikonBytes: null, ikonMime: "" };
+  if (!buf || buf.length < 22) return kosong;
+  const eocd = cariEocd(buf.subarray(Math.max(0, buf.length - 65558)));
+  if (!eocd) return kosong;
+  const entries = zipEntriesDariCentral(
+    buf.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdUkuran), eocd.jumlah);
+  const cari = nama => entries.find(e => e.nama === nama);
+  const meta = metaDariManifestArsc(
+    ekstrakEntriDariBuf(buf, cari("AndroidManifest.xml"), 8 * 1024 * 1024),
+    ekstrakEntriDariBuf(buf, cari("resources.arsc"), 64 * 1024 * 1024));
+  if (meta.ikonPath)
+    lengkapiIkonMeta(meta,
+      ekstrakEntriDariBuf(buf, cari(meta.ikonPath), 4 * 1024 * 1024));
+  return meta;
+}
+async function apkMetaFile(path) {
+  const kosong = { packageId: "", label: "", versi: "", versionCode: 0,
+    ikonPath: "", ikonBytes: null, ikonMime: "" };
+  let handle;
+  try {
+    handle = await open(path, "r");
+    const total = (await handle.stat()).size;
+    const tailLen = Math.min(total, 65558);
+    const tail = Buffer.alloc(tailLen);
+    await handle.read(tail, 0, tailLen, total - tailLen);
+    const eocd = cariEocd(tail);
+    if (!eocd || eocd.cdUkuran > 32 * 1024 * 1024) return kosong;
+    const cd = Buffer.alloc(eocd.cdUkuran);
+    await handle.read(cd, 0, eocd.cdUkuran, eocd.cdOffset);
+    const entries = zipEntriesDariCentral(cd, eocd.jumlah);
+    const ambil = async (e, maks) => {
+      if (!e || e.ukuran > maks) return null;
+      const kepala = Buffer.alloc(30);
+      await handle.read(kepala, 0, 30, e.lokal);
+      if (kepala.readUInt32LE(0) !== 0x04034b50) return null;
+      const mulai = e.lokal + 30 + kepala.readUInt16LE(26)
+        + kepala.readUInt16LE(28);
+      const mentah = Buffer.alloc(e.kompres);
+      await handle.read(mentah, 0, e.kompres, mulai);
+      try {
+        if (e.metode === 0) return mentah;
+        if (e.metode === 8)
+          return inflateRawSync(mentah, { maxOutputLength: maks });
+      } catch {}
+      return null;
+    };
+    const cari = nama => entries.find(e => e.nama === nama);
+    const meta = metaDariManifestArsc(
+      await ambil(cari("AndroidManifest.xml"), 8 * 1024 * 1024),
+      await ambil(cari("resources.arsc"), 64 * 1024 * 1024));
+    if (meta.ikonPath)
+      lengkapiIkonMeta(meta, await ambil(cari(meta.ikonPath), 4 * 1024 * 1024));
+    return meta;
+  } catch { return kosong; }
+  finally { await handle?.close().catch(() => {}); }
+}
+const NAMA_DIKENAL = {
+  "org.fdroid.fdroid": "F-Droid", "com.aurora.store": "Aurora Store",
+  "org.schabi.newpipe": "NewPipe",
+  "com.google.android.gms": "microG Services",
+  "com.google.android.gsf": "microG Services Framework Proxy",
+  "com.android.vending": "microG Companion",
+};
+function labelTerbaik(meta, tampil, packageId, namaFile) {
+  if (meta?.label?.trim()) return meta.label.trim();
+  const t = String(tampil || "").trim();
+  if (t && !/\.apk$/i.test(t)
+      && !/^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(t)
+      && t !== stemBerkas(namaFile)) return t;
+  return NAMA_DIKENAL[packageId] || packageId || stemBerkas(namaFile);
+}
+async function simpanIkonApk(id, meta) {
+  if (!meta?.ikonBytes?.length || !id) return "";
+  const aman = String(id).replace(/[^A-Za-z0-9._-]/g, "_");
+  const ext = meta.ikonMime === "image/webp" ? "webp"
+    : meta.ikonMime === "image/jpeg" ? "jpg" : "png";
+  try {
+    await mkdir(join(dataDir, "icons"), { recursive: true });
+    await writeFile(join(dataDir, "icons", aman + "." + ext), meta.ikonBytes);
+    return "/api/apps/icon?id=" + aman;
+  } catch { return ""; }
 }
 async function readQueue() {
   const d = await readJsonFile(queueFile, { antrean: [] });
@@ -688,59 +1002,633 @@ async function queueAdd(entry) {
 }
 
 /* ---------- Tinydroid: jembatan asli ke subsistem Android ----------
-   Tinydroid (API 30, PolyForm Noncommercial) dijalankan sebagai proses
-   anak backend: --serve PORT --net --app APK. Satu device per komputer
-   adalah cek anti-abuse bawaan Tinydroid; backend TIDAK mengakalinya —
-   bila Tinydroid menolak start (mis. di container VM ini /dev/full bukan
-   milik host), alasan aslinya diteruskan apa adanya ke UI. */
+   Bundel AsterOS = Tinydroid 0.11.1 (Apache 2.0); 0.11.4+ PolyForm
+   Noncommercial (tidak ada 0.11.2/0.11.3), jadi install mengambil
+   paket bundel asteros-tinydroid-v0.1.2.tar.gz (ELF Linux + PE Windows
+   + image + LICENSE.txt/NOTICE.txt + ASTEROS-BUNDEL.txt dari aset
+   resmi zhinea v0.11.1), bukan 0.11.5/paket lama. Dijalankan sebagai
+   proses anak backend: --serve PORT --net --no-stats --app APK.
+   Satu device per komputer adalah cek anti-abuse bawaan Tinydroid;
+   backend TIDAK mengakalinya — penolakan diteruskan apa adanya.
+   Di Android (HP) Tinydroid tidak bisa jalan native: status jujur,
+   install ditolak tanpa unduh sia-sia. Paritas backend Rust. */
+const TD_VERSI = "0.11.1", TD_LISENSI = "Apache-2.0";
+const TD_RILIS = "https://github.com/zhinea/tinydroid/releases/download/v0.11.1";
+const TD_PAKET_BUNDEL = { berkas: "asteros-tinydroid-v0.1.2.tar.gz",
+  ukuran: 58188785,
+  sha256: "0eb237ddf7e6e5222f4a1c31b915587db39040ecea744da6563b55ac5efe4280",
+  url: "https://github.com/Ruselmi/asteros/releases/download/v0.1.2/asteros-tinydroid-v0.1.2.tar.gz" };
+const TD_ASSET = {
+  windows: { berkas: "tinydroid-v0.11.1.zip", ukuran: 50438555,
+    sha256: "2a6ef778321d822c03f8b4d494c85fa14d9ff1b1b44298524c5bdd0c2a58ce23" },
+  windowsExe: { berkas: "tinydroid-v0.11.1.exe", ukuran: 17202688,
+    sha256: "31bb9e4f3cc13810a9045bbb51dba6b2e4513b113ed34e9321959ef703595682" },
+  linux: { berkas: "tinydroid-v0.11.1-linux-x86_64.tar.xz", ukuran: 37159720,
+    sha256: "5992849816d796eb83c7177674d06cd50eda7677cad707b0b0c2a509f7609105" },
+};
+const TD_LICENSE = { berkas: "LICENSE.txt", ukuran: 11358,
+  sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" };
+const TD_NOTICE = { berkas: "NOTICE.txt", ukuran: 188851,
+  sha256: "5953510250715434c7e41fce7d601ecc40a7c40472252ce4840a378ed13f88c9" };
+function platformHost() {
+  const p = String(process.env.ASTER_PLATFORM || "").trim().toLowerCase();
+  if (p) return p === "win32" || p === "win" ? "windows"
+    : p === "darwin" ? "macos" : p;
+  return process.platform === "win32" ? "windows"
+    : process.platform === "darwin" ? "macos"
+    : process.platform === "android" ? "android" : "linux";
+}
+const tinydroidDidukung = () => platformHost() !== "android";
+function tdAsetPlatform() {
+  return ["windows", "linux"].includes(platformHost())
+    ? { ...TD_PAKET_BUNDEL } : null;
+}
+const tdAsetJson = a => ({ ...a, url: TD_RILIS + "/" + a.berkas });
+function tdPaketInfo() {
+  const terpilih = tdAsetPlatform();
+  return { id: "tinydroid", versi: TD_VERSI, lisensi: TD_LISENSI,
+    paketBundel: { ...TD_PAKET_BUNDEL,
+      isi: "tinydroid/tinydroid (ELF) + tinydroid/tinydroid.exe (PE) + image/ + LICENSE.txt+NOTICE.txt + ASTEROS-BUNDEL.txt" },
+    sumber: "Paket bundel AsterOS v0.1.2 dari aset resmi zhinea/tinydroid v0.11.1 (SHA256SUMS upstream di dalam paket)",
+    asetTerpilih: terpilih ? { ...terpilih, platform: platformHost() } : null,
+    aset: { windows: tdAsetJson(TD_ASSET.windows),
+      windowsExe: tdAsetJson(TD_ASSET.windowsExe),
+      linux: tdAsetJson(TD_ASSET.linux) },
+    berkasLisensi: [tdAsetJson(TD_LICENSE), tdAsetJson(TD_NOTICE)] };
+}
 const tinydroidPort = () => Number(process.env.ASTER_TINYDROID_PORT || osSettings.android.servePort);
 let tdProc = null, tdLog = [], tdLast = null; // {ok, alasan, waktu, apk}
-async function findTinydroid() {
-  const cands = [];
-  if (process.env.ASTER_TINYDROID) cands.push(process.env.ASTER_TINYDROID);
-  const ws = join(root, "..");
-  cands.push(join(ws, "tinydroid", "tinydroid-linux-x86_64", "tinydroid"));
-  cands.push(join(root, "tinydroid", "tinydroid"));
-  cands.push(join(root, "tinydroid", "tinydroid.exe"));
-  for (const c of cands) {
-    try { await access(c, fsConstants.X_OK); return c; } catch {}
-    try { await access(c); return c; } catch {}
+let tdExtractPromise = null;
+function tdBases() {
+  const bases = [];
+  const tambah = p => { if (p && !bases.includes(p)) bases.push(p); };
+  tambah(process.env.ASTER_HOME);
+  tambah(process.env.ASTER_PACKAGES_DIR);
+  tambah(dataDir);
+  tambah(dirname(dataDir));
+  tambah(root);
+  tambah(dirname(root));
+  const exeDir = dirname(process.execPath);
+  tambah(exeDir); // samping EXE (portable)
+  tambah(join(exeDir, "AsterOS-data"));
+  tambah(dirname(exeDir));
+  tambah(process.cwd());
+  if (process.env.LOCALAPPDATA) {
+    tambah(join(process.env.LOCALAPPDATA, "AsterOS"));
+    tambah(process.env.LOCALAPPDATA);
+  }
+  if (process.env.APPDATA) tambah(join(process.env.APPDATA, "AsterOS"));
+  if (process.env.HOME) {
+    tambah(join(process.env.HOME, ".local", "share", "AsterOS"));
+    tambah(join(process.env.HOME, "AsterOS-data"));
+    tambah(process.env.HOME);
+  }
+  return bases;
+}
+function tdNamaBinerUrut() {
+  // Sadar platform: bundel berisi ELF+PE berdampingan; Windows memilih
+  // tinydroid.exe dulu, Linux memilih ELF dulu.
+  return platformHost() === "windows"
+    ? ["tinydroid.exe", "tinydroid-v0.11.1.exe",
+       "tinydroid-windows-x86_64/tinydroid.exe", "tinydroid",
+       "tinydroid-linux-x86_64/tinydroid"]
+    : ["tinydroid", "tinydroid-linux-x86_64/tinydroid",
+       "tinydroid.exe", "tinydroid-v0.11.1.exe",
+       "tinydroid-windows-x86_64/tinydroid.exe"];
+}
+async function berkasAda(p) {
+  try { const st = await stat(p); return st.isFile() && st.size > 0; }
+  catch { return false; }
+}
+async function findTinydroidRaw() {
+  if (process.env.ASTER_TINYDROID) {
+    const p = process.env.ASTER_TINYDROID.trim();
+    if (await berkasAda(p)) return p;
+    for (const sisa of tdNamaBinerUrut()) {
+      const c = join(p, ...sisa.split("/"));
+      if (await berkasAda(c)) return c;
+    }
+  }
+  const sisaUrut = platformHost() === "windows"
+    ? ["tinydroid/tinydroid.exe", "tinydroid/tinydroid-v0.11.1.exe",
+       "tinydroid/tinydroid-windows-x86_64/tinydroid.exe",
+       "tinydroid/tinydroid", "tinydroid/tinydroid-linux-x86_64/tinydroid",
+       "tinydroid-linux-x86_64/tinydroid"]
+    : ["tinydroid/tinydroid", "tinydroid/tinydroid-linux-x86_64/tinydroid",
+       "tinydroid-linux-x86_64/tinydroid", "tinydroid/tinydroid.exe",
+       "tinydroid/tinydroid-v0.11.1.exe",
+       "tinydroid/tinydroid-windows-x86_64/tinydroid.exe"];
+  for (const base of tdBases()) {
+    for (const awalan of ["", "packages/", "runtime/", "runtime/packages/",
+        "data/", "data/packages/", "AsterOS-data/", "AsterOS-data/data/",
+        "AsterOS-data/data/packages/"]) {
+      for (const sisa of sisaUrut) {
+        const c = join(base, ...(awalan + sisa).split("/"));
+        if (await berkasAda(c)) return c;
+      }
+    }
+    for (const sisa of platformHost() === "windows"
+        ? ["tinydroid.exe", "tinydroid-v0.11.1.exe", "tinydroid"]
+        : ["tinydroid", "tinydroid.exe"]) {
+      const c = join(base, sisa);
+      if (await berkasAda(c)) return c;
+    }
+  }
+  const dirs = [join(dataDir, "packages"), dataDir, join(root, "packages"), root,
+    join(dirname(process.execPath), "AsterOS-data", "data", "packages"),
+    dirname(process.execPath)];
+  for (const dir of dirs) {
+    let entries = [];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch {}
+    for (const e of entries.slice(0, 200)) {
+      if (!e.name.toLowerCase().includes("tinydroid") || !e.isDirectory()) continue;
+      for (const sisa of tdNamaBinerUrut()) {
+        const c = join(dir, e.name, ...sisa.split("/"));
+        if (await berkasAda(c)) return c;
+      }
+      let sub = [];
+      try { sub = await readdir(join(dir, e.name), { withFileTypes: true }); } catch {}
+      for (const e2 of sub.slice(0, 100)) {
+        if (!e2.isDirectory()) continue;
+        for (const sisa of tdNamaBinerUrut()) {
+          const c = join(dir, e.name, e2.name, ...sisa.split("/"));
+          if (await berkasAda(c)) return c;
+        }
+      }
+    }
   }
   return null;
 }
-async function tinydroidVersion(bin) {
-  // Versi dari nama tarball/berkas di folder yang sama, bila ada.
+async function tdTarballCandidates() {
+  const out = [], dirs = [];
+  for (const base of tdBases())
+    for (const sub of ["", "packages", "data/packages", "updates",
+        "data/updates", "Unduhan", "data/Unduhan", "installer/dist",
+        "runtime/packages", "AsterOS-data/data/packages"]) {
+      const d = sub ? join(base, ...sub.split("/")) : base;
+      if (!dirs.includes(d)) dirs.push(d);
+    }
+  for (const dir of dirs) {
+    let entries = [];
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch {}
+    for (const e of entries.slice(0, 300)) {
+      const nama = e.name.toLowerCase();
+      // Hanya bundel v0.1.2 / paket 0.11.1 / manual tanpa versi jelas;
+      // bundel lama (0.11.5 PolyForm) tidak dipasang otomatis.
+      const versiLama = nama.includes("0.11.4") || nama.includes("0.11.5")
+        || (nama.startsWith("asteros-tinydroid") && !nama.includes("v0.1.2"));
+      if (nama.includes("tinydroid") && !versiLama && e.isFile()
+          && /\.(tar\.gz|tgz|tar\.xz|zip)$/.test(nama)) {
+        const p = join(dir, e.name);
+        if (!out.includes(p)) out.push(p);
+      }
+    }
+  }
+  const info = [];
+  for (const p of out) {
+    const st = await stat(p).catch(() => null);
+    info.push({ p, resmi: /asteros-tinydroid-v0\.1\.2|tinydroid-v0\.11\.1/.test(p),
+      mtime: st ? st.mtimeMs : 0 });
+  }
+  info.sort((a, b) => (b.resmi - a.resmi) || (b.mtime - a.mtime));
+  return info.map(x => x.p);
+}
+const tdNamaAman = nama => {
+  const n = String(nama).replace(/\\/g, "/");
+  return !n.startsWith("/") && !n.includes(":")
+    && !n.split("/").includes("..");
+};
+function tdSymlinkAman(induk, target) {
+  if (target.startsWith("/") || target.includes(":")) return false;
+  const bagian = [];
+  for (const c of (induk + "/" + target.replace(/\\/g, "/")).split("/")) {
+    if (!c || c === ".") continue;
+    if (c === "..") { if (!bagian.pop()) return false; }
+    else bagian.push(c);
+  }
+  return true;
+}
+function jalankanTar(args) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("tar", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    proc.stdout.on("data", d => { out += d; });
+    proc.stderr.on("data", d => { err += d; });
+    proc.on("error", e => reject(new Error("tar tidak bisa jalan: " + e.message)));
+    proc.on("close", code => resolve({ code, out, err }));
+  });
+}
+async function tdEkstrakZip(paket, temp) {
+  const buf = await readFile(paket);
+  const eocd = cariEocd(buf.subarray(Math.max(0, buf.length - 65558)));
+  if (!eocd) throw new Error("zip tidak valid (EOCD tidak ditemukan)");
+  const entries = zipEntriesDariCentral(
+    buf.subarray(eocd.cdOffset, eocd.cdOffset + eocd.cdUkuran), eocd.jumlah);
+  if (entries.length > 20000)
+    throw new Error(`isi zip tidak wajar (${entries.length} entri)`);
+  for (const e of entries) {
+    const nama = e.nama.replace(/\\/g, "/");
+    if (!nama) continue;
+    if (!tdNamaAman(nama))
+      throw new Error("entri zip tidak aman ditolak: " + nama);
+    const tujuan = join(temp, ...nama.split("/"));
+    if (nama.endsWith("/")) { await mkdir(tujuan, { recursive: true }); continue; }
+    if (e.ukuran > 512 * 1024 * 1024)
+      throw new Error("entri zip terlalu besar: " + nama);
+    const isi = ekstrakEntriDariBuf(buf, e, 512 * 1024 * 1024);
+    if (!isi) throw new Error("ekstrak entri zip gagal: " + nama);
+    await mkdir(dirname(tujuan), { recursive: true });
+    if ((e.mode & 0o170000) === 0o120000) {
+      const target = isi.toString("utf8");
+      const induk = nama.includes("/") ? nama.slice(0, nama.lastIndexOf("/")) : "";
+      if (!tdSymlinkAman(induk, target))
+        throw new Error(`symlink zip keluar folder tujuan ditolak: ${nama} -> ${target}`);
+      if (process.platform !== "win32") await symlink(target, tujuan);
+      else await writeFile(tujuan, isi);
+    } else {
+      await writeFile(tujuan, isi);
+      if (process.platform !== "win32" && (e.mode & 0o777))
+        await chmod(tujuan, e.mode & 0o777).catch(() => {});
+    }
+  }
+}
+async function tdCariBinerDi(dir, kedalaman = 0, hasil = []) {
+  if (kedalaman > 3 || hasil.length > 50) return hasil;
+  let entries = [];
+  try { entries = await readdir(dir, { withFileTypes: true }); } catch {}
+  for (const e of entries) {
+    const nama = e.name.toLowerCase();
+    if (e.isFile() && (nama === "tinydroid" || nama === "tinydroid.exe"
+        || (nama.startsWith("tinydroid-v") && nama.endsWith(".exe"))))
+      hasil.push(join(dir, e.name));
+    else if (e.isDirectory())
+      await tdCariBinerDi(join(dir, e.name), kedalaman + 1, hasil);
+  }
+  if (kedalaman === 0) {
+    const windows = platformHost() === "windows";
+    hasil.sort((a, b) => {
+      const na = a.split(sep).pop().toLowerCase(),
+        nb = b.split(sep).pop().toLowerCase();
+      const salahA = windows ? !na.endsWith(".exe") : na.endsWith(".exe");
+      const salahB = windows ? !nb.endsWith(".exe") : nb.endsWith(".exe");
+      return (salahA - salahB)
+        || (nb.includes("0.11.1") - na.includes("0.11.1"))
+        || (a.split(sep).length - b.split(sep).length);
+    });
+    return hasil[0] || null;
+  }
+  return hasil;
+}
+async function tdEkstrakTar(paket, temp) {
+  const daftar = await jalankanTar(["-tf", paket]);
+  if (daftar.code !== 0)
+    throw new Error("tar -tf gagal: " + daftar.err.trim().slice(0, 200));
+  const namaEntri = daftar.out.split("\n").map(l => l.trim()).filter(Boolean);
+  if (!namaEntri.length || namaEntri.length > 20000)
+    throw new Error(`isi paket tidak wajar (${namaEntri.length} entri)`);
+  for (const nama of namaEntri)
+    if (!tdNamaAman(nama))
+      throw new Error("entri paket tidak aman ditolak: " + nama);
+  const verbose = await jalankanTar(["-tvf", paket]).catch(() => null);
+  if (verbose && verbose.code === 0) {
+    const lines = verbose.out.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const tipe = lines[i][0];
+      if (tipe === "h") throw new Error("paket berisi hardlink, ditolak");
+      if (tipe === "l") {
+        const target = (lines[i].split(" -> ")[1] || "").trim();
+        const induk = namaEntri[i]?.includes("/")
+          ? namaEntri[i].slice(0, namaEntri[i].lastIndexOf("/")) : "";
+        if (!tdSymlinkAman(induk, target))
+          throw new Error(`symlink paket keluar folder tujuan ditolak: ${namaEntri[i]} -> ${target}`);
+      }
+    }
+  }
+  const hasil = await jalankanTar(["-xf", paket, "-C", temp]);
+  if (hasil.code !== 0) {
+    // Ekstrak parsial (disk penuh dsb) tidak diterima; pengecualian
+    // hanya kegagalan symlink Windows dengan biner utuh.
+    const hanyaSymlink = platformHost() === "windows"
+      && hasil.err.split("\n").filter(l => l.trim())
+        .every(l => /symlink|link/i.test(l));
+    const bin = await tdCariBinerDi(temp);
+    const binerUtuh = bin
+      && (await stat(bin).then(st => st.size > 1024 * 1024).catch(() => false));
+    if (!(hanyaSymlink && binerUtuh))
+      throw new Error("tar ekstrak gagal (parsial tidak diterima): "
+        + hasil.err.trim().slice(0, 300));
+  }
+}
+async function tdPastikanLisensi(dir) {
+  for (const aset of [TD_LICENSE, TD_NOTICE]) {
+    const tujuan = join(dir, aset.berkas);
+    const ada = await sha256File(tujuan).catch(() => "");
+    if (ada.toLowerCase() === aset.sha256) continue;
+    const r = await fetch(TD_RILIS + "/" + aset.berkas,
+      { signal: AbortSignal.timeout(30000) });
+    if (!r.ok) throw new Error(`unduh ${aset.berkas} resmi gagal: HTTP ${r.status}`);
+    await writeFile(tujuan, Buffer.from(await r.arrayBuffer()));
+    const h = await sha256File(tujuan).catch(() => "");
+    if (h.toLowerCase() !== aset.sha256) {
+      await rm(tujuan, { force: true });
+      throw new Error(`sha256 ${aset.berkas} resmi tidak cocok, berkas dibuang`);
+    }
+  }
+}
+async function ekstrakTinydroidPaket(paket) {
+  const packages = join(dataDir, "packages");
+  await mkdir(packages, { recursive: true });
+  const temp = join(packages, ".tinydroid-extract-" + process.pid);
+  await rm(temp, { recursive: true, force: true });
+  await mkdir(temp, { recursive: true });
   try {
-    const names = await readdir(join(bin, "..", ".."));
-    const m = names.join(" ").match(/tinydroid-v([\d.]+)/);
-    if (m) return m[1];
+    const namaPaket = paket.split(sep).pop().toLowerCase();
+    if (namaPaket.endsWith(".zip")) await tdEkstrakZip(paket, temp);
+    else if (namaPaket.endsWith(".exe"))
+      await cp(paket, join(temp, "tinydroid-v0.11.1.exe"));
+    else await tdEkstrakTar(paket, temp);
+    const binTemp = await tdCariBinerDi(temp);
+    if (!binTemp)
+      throw new Error("biner tinydroid tidak ada di hasil ekstrak " + paket);
+    const sumber = dirname(binTemp), namaBiner = binTemp.split(sep).pop();
+    const tujuan = join(packages, "tinydroid");
+    await rm(tujuan, { recursive: true, force: true });
+    if (sumber === temp) {
+      await mkdir(tujuan, { recursive: true });
+      for (const e of await readdir(temp))
+        await rename(join(temp, e), join(tujuan, e));
+    } else await rename(sumber, tujuan);
+    const bin = join(tujuan, namaBiner);
+    if (process.platform !== "win32") await chmod(bin, 0o755).catch(() => {});
+    await tdPastikanLisensi(tujuan);
+    const aset = tdAsetPlatform();
+    await writeFile(join(tujuan, ".asteros-tinydroid.json"), JSON.stringify({
+      versi: TD_VERSI, lisensi: TD_LISENSI,
+      aset: aset ? aset.berkas : null,
+      sha256Aset: aset ? aset.sha256 : null,
+      paketSumber: paket, terpasangPada: new Date().toISOString(),
+    }, null, 2), "utf8");
+    return bin;
+  } finally {
+    await rm(temp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+async function findTinydroid() {
+  const raw = await findTinydroidRaw();
+  if (raw) return raw;
+  if (!tinydroidDidukung()) return null;
+  // Paket bundel lokal sudah ada tapi belum terekstrak: pasang otomatis
+  // sekali. Kegagalan dicatat di penanda agar tidak diulang terus.
+  const tarballs = await tdTarballCandidates();
+  if (!tarballs.length) return null;
+  const tarball = tarballs[0];
+  const penanda = join(dataDir, "packages", ".tinydroid-extract-gagal");
+  const st = await stat(tarball).catch(() => null);
+  const sidik = `${tarball}|${st ? st.size : 0}|${st ? Math.floor(st.mtimeMs / 1000) : 0}`;
+  try {
+    if ((await readFile(penanda, "utf8")).trim() === sidik) return null;
   } catch {}
+  if (!tdExtractPromise) {
+    tdExtractPromise = (async () => {
+      const lagi = await findTinydroidRaw();
+      if (lagi) return lagi;
+      try {
+        const bin = await ekstrakTinydroidPaket(tarball);
+        await rm(penanda, { force: true });
+        return bin;
+      } catch (e) {
+        console.error("AsterOS: ekstrak otomatis Tinydroid gagal:", e.message);
+        await mkdir(join(dataDir, "packages"), { recursive: true }).catch(() => {});
+        await writeFile(penanda, sidik, "utf8").catch(() => {});
+        return null;
+      } finally { tdExtractPromise = null; }
+    })();
+  }
+  return tdExtractPromise;
+}
+async function tinydroidVersion(bin) {
+  // ASTEROS-BUNDEL.txt (nama berkas bundel tanpa versi), penanda
+  // install, nama biner tinydroid-vX, lalu berkas sibling.
+  let dir = dirname(bin);
+  for (let i = 0; i < 2; i++) {
+    try {
+      const teks = await readFile(join(dir, "ASTEROS-BUNDEL.txt"), "utf8");
+      for (const line of teks.split("\n")) {
+        if (line.toLowerCase().startsWith("versi tinydroid")) {
+          const v = (line.split(":")[1] || "").trim()
+            .match(/^[\d.]+/)?.[0]?.replace(/\.$/, "");
+          if (v) return v;
+        }
+      }
+    } catch {}
+    dir = dirname(dir);
+  }
+  try {
+    const penanda = JSON.parse(await readFile(
+      join(dirname(bin), ".asteros-tinydroid.json"), "utf8"));
+    if (penanda.versi) return String(penanda.versi);
+  } catch {}
+  const nama = bin.split(sep).pop();
+  const m = nama.match(/tinydroid-v([\d.]+)/);
+  if (m) return m[1].replace(/\.$/, "");
+  dir = dirname(bin);
+  for (let i = 0; i < 3; i++) {
+    try {
+      for (const n of await readdir(dir)) {
+        const mm = n.match(/tinydroid-v([\d.]+)/);
+        if (mm) return mm[1].replace(/\.$/, "");
+      }
+    } catch {}
+    dir = dirname(dir);
+  }
   return "";
+}
+function tdVersiLebihBaruDariBundel(versi) {
+  if (!versi) return false;
+  const a = versi.split(".").map(x => parseInt(x, 10) || 0);
+  const b = TD_VERSI.split(".").map(x => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+async function tdFormatBiner(bin) {
+  try {
+    const h = await open(bin, "r");
+    const buf = Buffer.alloc(4);
+    await h.read(buf, 0, 4, 0);
+    await h.close();
+    if (buf[0] === 0x7f && buf.toString("ascii", 1, 4) === "ELF") return "elf";
+    if (buf.toString("ascii", 0, 2) === "MZ") return "pe";
+    if (buf.equals(Buffer.from([0xcf, 0xfa, 0xed, 0xfe]))
+        || buf.equals(Buffer.from([0xfe, 0xed, 0xfa, 0xcf]))) return "mach-o";
+  } catch {}
+  return "tidak dikenal";
+}
+async function tdBisaJalan(bin) {
+  const platform = platformHost();
+  if (platform === "android")
+    return { bisa: false, alasan:
+      "Tinydroid tidak bisa berjalan native di HP Android; APK di HP dipasang lewat installer Android, bukan Tinydroid." };
+  if (!bin) return { bisa: false, alasan: null };
+  const format = await tdFormatBiner(bin);
+  if ((platform === "linux" && format === "elf")
+      || (platform === "windows" && format === "pe")
+      || (platform === "macos" && format === "mach-o"))
+    return { bisa: true, alasan: null, format };
+  if (platform === "windows" && format === "elf")
+    return { bisa: false, format, alasan:
+      "Biner Tinydroid terdeteksi adalah biner Linux (ELF), tidak bisa dijalankan native di Windows; pasang paket bundel v0.1.2 lewat POST /api/android/tinydroid/install." };
+  if (platform === "linux" && format === "pe")
+    return { bisa: false, format, alasan:
+      "Biner Tinydroid terdeteksi adalah executable Windows (PE), tidak bisa dijalankan native di Linux." };
+  return { bisa: false, format, alasan:
+    `Format biner Tinydroid (${format}) tidak cocok dengan platform ${platform}.` };
+}
+function tdJobTerakhir() {
+  const jobs = [...dlJobs.values()].filter(j => j.jenis === "tinydroid");
+  return jobs.length ? jobJson(jobs[jobs.length - 1]) : null;
 }
 async function tinydroidStatus() {
   const bin = await findTinydroid();
+  const platform = platformHost();
+  const didukung = platform !== "android";
+  const { bisa, alasan, format } = await tdBisaJalan(bin);
   const berjalan = !!(tdProc && tdProc.exitCode === null);
+  const versi = bin ? await tinydroidVersion(bin) : "";
+  const perluGantiBundel = !!bin && tdVersiLebihBaruDariBundel(versi);
+  const adaAset = !!tdAsetPlatform();
+  const bisaInstall = didukung && adaAset && (!bin || perluGantiBundel);
+  const jobInstall = tdJobTerakhir();
+  const sedangInstall = jobInstall?.status === "mengunduh";
+  const tarball = !bin ? (await tdTarballCandidates())[0] || null : null;
   return {
     terintegrasi: true, terdeteksi: !!bin, api: 30,
-    versi: bin ? await tinydroidVersion(bin) : "",
-    biner: bin || null, berjalan, pid: berjalan ? tdProc.pid : null,
+    platform, didukungPlatform: didukung,
+    bisaInstall, perluInstall: bisaInstall, perluGantiBundel,
+    versiBundel: TD_VERSI, lisensiBundel: TD_LISENSI,
+    lisensi: perluGantiBundel
+      ? "PolyForm-Noncommercial (terdeteksi); bundel AsterOS Apache-2.0"
+      : TD_LISENSI,
+    bisaDijalankan: bisa, alasanTidakBisa: alasan || null,
+    formatBiner: bin ? format : null,
+    paket: tdPaketInfo(), jobInstall,
+    endpointInstall: "/api/android/tinydroid/install",
+    tarballDitemukan: tarball,
+    versi, biner: bin || null, berjalan,
+    pid: berjalan ? tdProc.pid : null,
     port: tinydroidPort(),
     urlLayar: berjalan ? `http://127.0.0.1:${tinydroidPort()}/` : null,
     percobaanTerakhir: tdLast,
     pengaturan: { ...osSettings.android },
-    diterapkanSaatStart: ["--serve (servePort)", "--adb (adbPort)", "--sim", "--locale", "--share", "--net"],
-    hanyaSaran: { resolusi: osSettings.android.resolusi, dpi: osSettings.android.dpi,
+    diterapkanSaatStart: ["--serve (servePort)", "--adb (adbPort)", "--sim",
+      "--locale", "--share", "--net"],
+    hanyaSaran: { resolusi: osSettings.android.resolusi,
+      dpi: osSettings.android.dpi,
       ramSaranMiB: osSettings.android.ramSaranMiB,
       catatan: "flag resolusi/DPI/RAM Tinydroid tidak terdokumentasi yang kami ketahui — tersimpan sebagai saran, TIDAK diklaim diterapkan" },
     log: tdLog.slice(-12),
-    catatan: !bin
-      ? "Biner Tinydroid tidak ditemukan. Taruh di workspace/tinydroid/ atau set ASTER_TINYDROID ke path binernya."
-      : berjalan
-        ? "Tinydroid berjalan; layar Android di urlLayar, adb di 127.0.0.1:5555."
-        : tdLast && !tdLast.ok
-          ? "Tinydroid terdeteksi tapi start terakhir ditolak/gagal — lihat alasan asli di percobaanTerakhir."
-          : "Tinydroid terdeteksi, belum dijalankan. Tombol Pasang & jalankan memanggilnya sungguhan.",
+    catatan: !didukung
+      ? "Tinydroid tidak bisa berjalan native di HP Android, jadi paketnya tidak diunduh di sini. APK dipasang lewat installer Android HP; Tinydroid dipakai di AsterOS desktop (Linux/Windows)."
+      : sedangInstall
+        ? "Paket Tinydroid 0.11.1 sedang diunduh; progress asli ada di jobInstall (dan GET /api/downloads)."
+        : perluGantiBundel
+          ? `Tinydroid ${versi} terdeteksi, tetapi bundel AsterOS adalah 0.11.1 (Apache 2.0) karena 0.11.4+ berlisensi PolyForm Noncommercial (tidak ada 0.11.2/0.11.3). Tombol Pasang Tinydroid (POST /api/android/tinydroid/install) mengunduh paket bundel v0.1.2 dan memasangnya di data/packages/tinydroid.`
+          : !bin && !adaAset
+            ? `Belum ada paket bundel Tinydroid 0.11.1 untuk platform ${platform}; biner manual bisa ditunjuk lewat ASTER_TINYDROID.`
+            : !bin
+              ? "Biner Tinydroid belum terpasang. Tombol Pasang Tinydroid (POST /api/android/tinydroid/install) mengunduh paket bundel AsterOS v0.1.2 (Tinydroid 0.11.1 Apache 2.0, biner Linux+Windows), memverifikasi sha256, mengekstrak ke data/packages/tinydroid beserta LICENSE.txt+NOTICE.txt, lalu terdeteksi otomatis."
+              : !bisa
+                ? alasan
+                : berjalan
+                  ? "Tinydroid berjalan; layar Android di urlLayar, adb di 127.0.0.1:5555."
+                  : tdLast && !tdLast.ok
+                    ? "Tinydroid terdeteksi tapi start terakhir ditolak/gagal — lihat alasan asli di percobaanTerakhir."
+                    : "Tinydroid terdeteksi, belum dijalankan. Tombol Pasang & jalankan memanggilnya sungguhan.",
   };
+}
+/* Kontrak POST /api/android/tinydroid/install sama dengan Rust:
+   Android 409 tanpa unduh; sudah 0.11.1 -> 200 sudahTerpasang;
+   job jalan/baru -> 202 {ok,job,tinydroid}; progress GET /api/downloads
+   + status.jobInstall; selesai = sha256 cocok + terekstrak +
+   terdeteksi; gagal = job.error, .part untuk resume. */
+async function installTinydroid() {
+  if (!tinydroidDidukung())
+    return { code: 409, body: { ok: false,
+      error: "Tinydroid tidak bisa berjalan native di HP Android; paket tidak diunduh di sini.",
+      job: null, ...(await tinydroidStatus()) } };
+  const aset = tdAsetPlatform();
+  if (!aset)
+    return { code: 409, body: { ok: false,
+      error: `belum ada paket bundel Tinydroid ${TD_VERSI} untuk platform ${platformHost()}`,
+      job: null, ...(await tinydroidStatus()) } };
+  const bin = await findTinydroid();
+  if (bin && !tdVersiLebihBaruDariBundel(await tinydroidVersion(bin)))
+    return { code: 200, body: { ok: true, sudahTerpasang: true,
+      versi: (await tinydroidVersion(bin)) || TD_VERSI, lisensi: TD_LISENSI,
+      biner: bin, job: null, tinydroid: await tinydroidStatus() } };
+  const jobJalan = [...dlJobs.values()]
+    .filter(j => j.jenis === "tinydroid" && j.status === "mengunduh").pop();
+  if (jobJalan)
+    return { code: 202, body: { ok: true, job: jobJson(jobJalan),
+      tinydroid: await tinydroidStatus() } };
+  await rm(join(dataDir, "packages", ".tinydroid-extract-gagal"),
+    { force: true }).catch(() => {});
+  const bin2 = await findTinydroid();
+  if (bin2 && !tdVersiLebihBaruDariBundel(await tinydroidVersion(bin2)))
+    return { code: 200, body: { ok: true, sudahTerpasang: true,
+      dariPaketLokal: true, versi: TD_VERSI, lisensi: TD_LISENSI,
+      biner: bin2, job: null, tinydroid: await tinydroidStatus() } };
+  for (const tarball of await tdTarballCandidates()) {
+    try {
+      const binLokal = await ekstrakTinydroidPaket(tarball);
+      return { code: 200, body: { ok: true, sudahTerpasang: true,
+        dariPaketLokal: true, paketLokal: tarball,
+        versi: TD_VERSI, lisensi: TD_LISENSI, biner: binLokal,
+        job: null, tinydroid: await tinydroidStatus() } };
+    } catch (e) {
+      console.error(`AsterOS: ekstrak paket Tinydroid lokal ${tarball} gagal:`,
+        e.message);
+    }
+  }
+  let { berkas: berkasAset, url, ukuran: total, sha256: sha } = aset;
+  let sumberManifest = "checksum paket bundel v0.1.2 (tertanam)";
+  if (!process.env.ASTER_TINYDROID_URL) {
+    try {
+      const r = await fetch(
+        "https://api.github.com/repos/Ruselmi/asteros/releases/tags/v0.1.2",
+        { headers: { "user-agent": "AsterOS/0.1.2",
+            accept: "application/vnd.github+json" },
+          signal: AbortSignal.timeout(8000) });
+      if (r.ok) {
+        const d = await r.json().catch(() => null);
+        const a = (d?.assets || []).find(x => x.name === berkasAset);
+        if (a) {
+          if (a.browser_download_url) url = a.browser_download_url;
+          if (a.size > 0) total = a.size;
+          const digest = String(a.digest || "").replace(/^sha256:/, "");
+          if (/^[0-9a-fA-F]{64}$/.test(digest)) sha = digest.toLowerCase();
+          sumberManifest = "GitHub API Ruselmi/asteros v0.1.2 (digest aset bundel)";
+        }
+      }
+    } catch {}
+  }
+  if (/^https?:\/\//.test(process.env.ASTER_TINYDROID_URL || "")) {
+    url = process.env.ASTER_TINYDROID_URL;
+    sumberManifest = "ASTER_TINYDROID_URL (mirror lokal)";
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(process.env.ASTER_TINYDROID_SHA256 || ""))
+    sha = process.env.ASTER_TINYDROID_SHA256.toLowerCase();
+  if (Number(process.env.ASTER_TINYDROID_UKURAN) > 0)
+    total = Number(process.env.ASTER_TINYDROID_UKURAN);
+  const job = buatJob({ tampil: `Tinydroid ${TD_VERSI} (Android API 30)`,
+    jenis: "tinydroid", url, total, sha256: sha, packageId: null,
+    versi: TD_VERSI, ...specDasar("tinydroid", berkasAset),
+    sumber: "Paket bundel AsterOS v0.1.2 (Tinydroid 0.11.1 Apache 2.0 dari zhinea/tinydroid)",
+    ikon: "",
+    catatan: `lisensi ${TD_LISENSI}; sha256 diverifikasi (${sumberManifest}); selesai unduh langsung diekstrak aman ke data/packages/tinydroid beserta LICENSE.txt+NOTICE.txt resmi` });
+  return { code: 202, body: { ok: true, job,
+    tinydroid: await tinydroidStatus() } };
 }
 async function startTinydroid(apkPath) {
   if (tdProc && tdProc.exitCode === null)
@@ -748,12 +1636,23 @@ async function startTinydroid(apkPath) {
   const bin = await findTinydroid();
   if (!bin) {
     tdLast = { ok: false, waktu: new Date().toISOString(), apk: apkPath || null,
-      alasan: "biner Tinydroid tidak ditemukan (set ASTER_TINYDROID)" };
+      alasan: tinydroidDidukung()
+        ? "biner Tinydroid belum terpasang — pasang dulu lewat POST /api/android/tinydroid/install"
+        : "Tinydroid tidak bisa berjalan native di HP Android" };
     return { ok: false, error: tdLast.alasan, ...(await tinydroidStatus()) };
+  }
+  const { bisa, alasan } = await tdBisaJalan(bin);
+  if (!bisa) {
+    tdLast = { ok: false, waktu: new Date().toISOString(),
+      apk: apkPath || null, alasan };
+    return { ok: false, error: alasan, ...(await tinydroidStatus()) };
   }
   const A = osSettings.android;
   const shareDir = A.share ? resolve(dataDir, A.share.replace(/^\/+/, "")) : dataDir;
-  const args = ["--serve", String(tinydroidPort()), "--net", "--adb", String(A.adbPort),
+  // Catatan: --no-stats TIDAK ada di 0.11.1 (biner menolak "unknown
+  // option --no-stats", terverifikasi di VM). Jangan ditambahkan.
+  const args = ["--serve", String(tinydroidPort()), "--net",
+    "--adb", String(A.adbPort),
     "--sim", A.sim, "--locale", A.locale, "--share", shareDir];
   if (apkPath) args.push("--app", apkPath);
   tdLog = [`$ tinydroid ${args.join(" ")}`];
@@ -761,7 +1660,6 @@ async function startTinydroid(apkPath) {
   const cap = d => { for (const l of String(d).split(/\r?\n/)) if (l.trim()) tdLog.push(l.trim().slice(0, 300)); tdLog = tdLog.slice(-60); };
   tdProc.stdout.on("data", cap); tdProc.stderr.on("data", cap);
   const proc = tdProc;
-  // Tunggu layar HTTP menjawab, atau proses mati (alasan asli dari log).
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
     if (proc.exitCode !== null) break;
@@ -776,15 +1674,15 @@ async function startTinydroid(apkPath) {
     } catch {}
     await new Promise(r => setTimeout(r, 400));
   }
-  const alasan = tdLog.slice(1).join(" | ") ||
+  const alasanGagal = tdLog.slice(1).join(" | ") ||
     (proc.exitCode !== null ? `proses keluar kode ${proc.exitCode} tanpa pesan`
       : "layar tidak menjawab dalam 10 detik");
-  tdLast = { ok: false, waktu: new Date().toISOString(), apk: apkPath || null, alasan };
+  tdLast = { ok: false, waktu: new Date().toISOString(), apk: apkPath || null,
+    alasan: alasanGagal };
   if (proc.exitCode === null) proc.kill();
   if (tdProc === proc) tdProc = null;
-  return { ok: false, error: alasan, ...(await tinydroidStatus()) };
+  return { ok: false, error: alasanGagal, ...(await tinydroidStatus()) };
 }
-
 
 /* ---------- terminal PTY interaktif (sesi shell persisten) ----------
    vm.spawn() unkernel = PTY asli di guest: satu proses /bin/sh hidup
@@ -1034,7 +1932,7 @@ async function status() {
    Tidak ada overclock/governor dari browser/backend: yang nyata adalah
    prioritas proses backend (os.setPriority, bisa ditolak OS), profil
    performa tersimpan, dan daftar game asli dari antrean APK + paket
-   Linux tersimpan + game web. Tinydroid v0.11.5 tidak mendokumentasikan
+   Linux tersimpan + game web. Tinydroid v0.11.1 tidak mendokumentasikan
    flag resolusi/DPI yang kami ketahui, jadi profil Android hanya saran
    tersimpan, BUKAN flag yang diklaim diterapkan. */
 const gameProfileFile = join(dataDir, "game-profile.json");
@@ -1122,7 +2020,7 @@ async function gameOptimize(on, target, nama) {
       linux: { nice: -5, perintah: nama && target === "linux" ? "nice -n -5 " + nama : null,
         catatan: "nice diterapkan di perintah terminal guest; GUI Linux belum ada display server" },
       tinydroid: { resolusiSaran: "1280x720", dpiSaran: 240,
-        catatan: "SARAN tersimpan saja: flag resolusi/DPI Tinydroid v0.11.5 tidak terdokumentasi yang kami ketahui, tidak diklaim diterapkan" },
+        catatan: "SARAN tersimpan saja: flag resolusi/DPI Tinydroid v0.11.1 tidak terdokumentasi yang kami ketahui, tidak diklaim diterapkan" },
       jujur: "Tidak ada overclock, governor CPU, atau tweak kernel dari browser/backend." };
     await ensureData();
     await writeFile(gameProfileFile, JSON.stringify(profil, null, 2), "utf8");
@@ -1491,7 +2389,7 @@ async function resolveWebapp(urlInput) {
    memblokir sampai 180 dtk), progress asli dari byte berkas .part,
    resume lewat Range, selesai: verifikasi sha256 (crypto), rename,
    parse APK, antrean Tinydroid + registry terinstall + notifikasi. */
-const versiSaatIni = () => process.env.ASTER_VERSION?.trim() || "0.1.1";
+const versiSaatIni = () => process.env.ASTER_VERSION?.trim() || "0.1.2";
 const sha256Valid = s => /^[0-9a-fA-F]{64}$/.test(String(s || ""));
 async function sha256File(file) {
   const h = createHash("sha256");
@@ -1501,7 +2399,7 @@ async function sha256File(file) {
 async function headUkuran(url) {
   try {
     const r = await fetch(url, { method: "HEAD", redirect: "follow",
-      headers: { "user-agent": "AsterOS/0.1.1" },
+      headers: { "user-agent": "AsterOS/0.1.2" },
       signal: AbortSignal.timeout(15000) });
     const n = Number(r.headers.get("content-length")) || 0;
     await r.body?.cancel().catch(() => {});
@@ -1522,8 +2420,16 @@ const validPackageId = id => /^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(String(id 
 const errKode = (code, msg) => Object.assign(new Error(msg), { code });
 const dlJobs = new Map();
 function jobTerunduh(job) {
-  try { return statSync(job.status === "selesai" ? job.dest : job.part).size; }
-  catch { return job.status === "selesai" ? job.total : 0; }
+  if (job.status === "selesai") {
+    try { return statSync(job.dest).size; } catch { return job.total; }
+  }
+  let part = 0;
+  try { part = statSync(job.part).size; } catch {}
+  if (!part && job.total > 0) {
+    // .part sudah di-rename ke tujuan, job verifikasi/ekstrak: tetap 100%.
+    try { if (statSync(job.dest).size === job.total) return job.total; } catch {}
+  }
+  return part;
 }
 function sampleJob(job) {
   const bytes = jobTerunduh(job);
@@ -1561,6 +2467,22 @@ async function jobSelesai(job, gen) {
   if (job.generasi !== gen || job.dibatalkan) return;
   const ukuran = await stat(job.dest).then(st => st.size).catch(() => 0);
   const namaFile = job.dest.split(sep).pop();
+  if (job.jenis === "tinydroid") {
+    try {
+      const bin = await ekstrakTinydroidPaket(job.dest);
+      await addNotif("Tinydroid terpasang",
+        `Paket bundel terekstrak, biner terdeteksi di ${bin}. APK sekarang bisa dijalankan dari jendela Android.`,
+        "android").catch(() => {});
+    } catch (e) {
+      await jobGagal(job, gen,
+        "paket Tinydroid terunduh tetapi ekstrak gagal: " + e.message);
+      return;
+    }
+    if (job.generasi !== gen) return;
+    if (!job.total) job.total = ukuran;
+    job.status = "selesai"; job.error = null; job.kecepatan = 0;
+    return;
+  }
   const isApk = /\.apk$/i.test(namaFile);
   if (isApk && job.jenis !== "update") {
     const buf = await readFile(job.dest).catch(() => Buffer.alloc(0));
@@ -1571,15 +2493,22 @@ async function jobSelesai(job, gen) {
         "APK terunduh tidak valid (bukan zip/AndroidManifest); berkas dihapus, unduh ulang untuk mencoba lagi");
       return;
     }
-    await queueAdd({ nama: namaFile, ukuran, sumber: job.sumber,
-      ...(job.packageId ? { packageId: job.packageId } : {}),
-      versi: job.versi, status: "antre — siap dipasang ke Tinydroid",
+    const meta = await apkMetaFile(job.dest);
+    const packageId = meta.packageId || job.packageId || "";
+    const label = labelTerbaik(meta, job.tampil, packageId, namaFile);
+    const versi = meta.versi || job.versi;
+    const idApp = packageId || stemBerkas(namaFile);
+    const ikon = (await simpanIkonApk(idApp, meta)) || job.ikon || "";
+    await queueAdd({ nama: namaFile, label, ukuran, sumber: job.sumber,
+      ...(packageId ? { packageId } : {}),
+      versi, status: "antre — siap dipasang ke Tinydroid",
       info: infoApk, catatan: job.catatan || "", ditambah: new Date().toISOString() });
-    await registerApp({ id: job.packageId || stemBerkas(namaFile),
-      nama: job.tampil, jenis: "android", packageId: job.packageId || null,
-      versi: job.versi, ukuran, ikon: job.ikon || "",
+    await registerApp({ id: idApp,
+      nama: label, label, jenis: "android", packageId: packageId || null,
+      versi, ukuran, ikon,
       status: "antre — siap dipasang ke Tinydroid", sumber: job.sumber,
       berkas: job.berkas, url: job.url, catatan: job.catatan || "",
+      labelDicek: true, metaApkUkuran: ukuran,
       ditambah: new Date().toISOString() });
     await addNotif(`Unduhan selesai: ${job.tampil}`,
       "APK asli terunduh, masuk antrean Tinydroid dan registry aplikasi.",
@@ -1647,7 +2576,7 @@ async function runDownload(job, gen) {
       await rm(job.part, { force: true }); offset = 0;
     }
     if (job.generasi !== gen) return;
-    const headers = { "user-agent": "AsterOS/0.1.1" };
+    const headers = { "user-agent": "AsterOS/0.1.2" };
     if (offset > 0) headers.range = `bytes=${offset}-`;
     // Streaming http/https langsung (bukan fetch/undici): abort undici
     // pernah men-crash proses (assert parser paused) saat cancel.
@@ -1699,6 +2628,7 @@ function buatJob(spec) {
 }
 function specDasar(jenis, namaFile) {
   const sub = ["fdroid", "microg", "aurora", "fdroid-app"].includes(jenis) ? "APK"
+    : jenis === "tinydroid" ? "packages"
     : jenis === "update" ? "updates"
     : (/\.apk$/i.test(namaFile) ? "APK" : "Unduhan");
   return { dest: join(dataDir, sub, namaFile),
@@ -1753,6 +2683,7 @@ async function jobsMicrog() {
 async function buatUnduhan(b) {
   const jenis = String(b?.jenis || "");
   const namaIn = String(b?.nama || "").trim();
+  if (jenis === "tinydroid") return (await installTinydroid()).body;
   if (jenis === "microg") {
     const jobs = await jobsMicrog();
     return { ok: true, job: jobs[0], jobs };
@@ -1797,7 +2728,7 @@ async function buatUnduhan(b) {
         : "tanpa sha256: hanya ukuran Content-Length yang diverifikasi" });
     return { ok: true, job };
   }
-  throw errKode(400, "jenis harus fdroid|fdroid-app|microg|aurora|update|url");
+  throw errKode(400, "jenis harus fdroid|fdroid-app|microg|aurora|tinydroid|update|url");
 }
 /* ---------- registry aplikasi terinstall ---------- */
 const registryFile = join(dataDir, "installed-apps.json");
@@ -1816,11 +2747,15 @@ async function writeRegistry(apps) {
   await writeFile(registryFile, JSON.stringify({ apps }, null, 2), "utf8");
 }
 function normalisasiApp(a) {
-  return { id: String(a.id || ""), nama: a.nama || String(a.id || ""),
+  const nama = a.nama || a.label || String(a.id || "");
+  return { id: String(a.id || ""), nama,
+    label: a.label || nama,
     jenis: a.jenis || "android", packageId: a.packageId ?? null,
     versi: a.versi || "", ukuran: Number(a.ukuran) || 0, ikon: a.ikon || "",
     status: a.status || "terpasang", sumber: a.sumber || "",
     berkas: a.berkas || "", url: a.url || "",
+    ...(a.labelDicek ? { labelDicek: true } : {}),
+    ...(a.metaApkUkuran ? { metaApkUkuran: Number(a.metaApkUkuran) } : {}),
     ...(a.ditambah ? { ditambah: a.ditambah } : {}),
     ...(a.catatan ? { catatan: a.catatan } : {}) };
 }
@@ -1843,7 +2778,8 @@ function installedApps() {
       const berkas = "APK/" + q.nama;
       const ukuran = await stat(join(dataDir, "APK", q.nama))
         .then(st => st.size).catch(() => Number(q.ukuran) || 0);
-      const entry = normalisasiApp({ id, nama: q.packageId || stemBerkas(q.nama),
+      const entry = normalisasiApp({ id,
+        nama: q.label || NAMA_DIKENAL[q.packageId] || q.packageId || stemBerkas(q.nama),
         jenis: "android", packageId: q.packageId || null, versi: q.versi || "",
         ukuran,
         ikon: String(q.sumber || "").includes("F-Droid") && q.packageId
@@ -1859,6 +2795,76 @@ function installedApps() {
         }
       } else { registry.push(entry); berubah = true; }
     }
+    // Perbaiki registry lama yang namanya masih package/stem: parse
+    // ulang APK di data/APK (label+ikon+package+versi asli), ditandai
+    // labelDicek+metaApkUkuran agar tidak diparse ulang terus.
+    const antrean = await readQueue();
+    let antreanBerubah = false;
+    for (const entry of registry) {
+      const namaFile = String(entry.berkas || "").split("/").pop();
+      if (!/\.apk$/i.test(namaFile)) continue;
+      const apkPath = join(dataDir, "APK", namaFile);
+      const st = await stat(apkPath).catch(() => null);
+      if (!st) continue;
+      const namaBuruk = !entry.nama || entry.nama === entry.id
+        || entry.nama === entry.packageId
+        || entry.nama === stemBerkas(namaFile)
+        || /^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$/.test(entry.nama || "");
+      const sudahDicek = entry.labelDicek && entry.metaApkUkuran === st.size;
+      if (sudahDicek && !namaBuruk) continue;
+      if (!namaBuruk && entry.ikon && entry.packageId && sudahDicek) continue;
+      const meta = await apkMetaFile(apkPath);
+      const packageId = meta.packageId || entry.packageId || "";
+      const label = labelTerbaik(meta, entry.nama, packageId, namaFile);
+      if (entry.nama !== label) { entry.nama = label; berubah = true; }
+      entry.label = label;
+      if (packageId && entry.packageId !== packageId) {
+        entry.packageId = packageId; berubah = true;
+      }
+      if (meta.versi && entry.versi !== meta.versi) {
+        entry.versi = meta.versi; berubah = true;
+      }
+      const ikon = await simpanIkonApk(packageId || entry.id, meta);
+      if (ikon && entry.ikon !== ikon) { entry.ikon = ikon; berubah = true; }
+      if (entry.ukuran !== st.size) { entry.ukuran = st.size; berubah = true; }
+      if (!sudahDicek) {
+        entry.labelDicek = true; entry.metaApkUkuran = st.size; berubah = true;
+      }
+      for (const q of antrean) {
+        if (q.nama === namaFile && q.label !== label) {
+          q.label = label;
+          if (packageId) q.packageId = packageId;
+          antreanBerubah = true;
+        }
+      }
+    }
+    // APK di data/APK yang belum terdaftar: daftarkan label aslinya.
+    {
+      const berkasAda = new Set(registry.map(x => x.berkas));
+      let namaBerkas = [];
+      try { namaBerkas = (await readdir(join(dataDir, "APK"))).sort(); } catch {}
+      for (const namaFile of namaBerkas) {
+        if (!/\.apk$/i.test(namaFile)) continue;
+        const berkas = "APK/" + namaFile;
+        if (berkasAda.has(berkas)) continue;
+        const apkPath = join(dataDir, "APK", namaFile);
+        const meta = await apkMetaFile(apkPath);
+        const packageId = meta.packageId || "";
+        const id = packageId || stemBerkas(namaFile);
+        if (registry.some(x => x.id === id)) continue;
+        const label = labelTerbaik(meta, "", packageId, namaFile);
+        const ukuran = await stat(apkPath).then(st => st.size).catch(() => 0);
+        registry.push(normalisasiApp({ id, nama: label, label,
+          jenis: "android", packageId: packageId || null,
+          versi: meta.versi, ukuran,
+          ikon: await simpanIkonApk(id, meta),
+          status: "antre — siap dipasang ke Tinydroid",
+          sumber: "data/APK", berkas, url: "",
+          labelDicek: true, metaApkUkuran: ukuran }));
+        berubah = true;
+      }
+    }
+    if (antreanBerubah) await writeQueue(antrean);
     if (berubah) await writeRegistry(registry);
     const out = registry.map(normalisasiApp);
     const ada = id => out.some(x => x.id === id);
@@ -1913,6 +2919,8 @@ async function hapusInstalled(id) {
       const namaFile = String(target.berkas || "").split("/").pop();
       if (namaFile) {
         await rm(join(dataDir, "APK", namaFile), { force: true });
+        for (const ext of ["png", "webp", "jpg"])
+          await rm(join(dataDir, "icons", id + "." + ext), { force: true });
         await writeQueue((await readQueue()).filter(x => x.nama !== namaFile));
       }
     } else if (target.jenis === "web" || target.jenis === "artcraft") {
@@ -1977,7 +2985,7 @@ async function updateCheck(force) {
     return hasilUpdateJson(cacheHasil, true, null);
   let errorApi = "";
   try {
-    const headers = { "user-agent": "AsterOS/0.1.1",
+    const headers = { "user-agent": "AsterOS/0.1.2",
       accept: "application/vnd.github+json" };
     if (cache.apiUrl === api && cache.etag) headers["if-none-match"] = cache.etag;
     const r = await fetch(api, { headers, signal: AbortSignal.timeout(20000) });
@@ -2010,7 +3018,7 @@ async function updateCheck(force) {
   if (m) {
     try {
       const r = await fetch(`https://github.com/${m[1]}/${m[2]}/releases.atom`,
-        { headers: { "user-agent": "AsterOS/0.1.1" },
+        { headers: { "user-agent": "AsterOS/0.1.2" },
           signal: AbortSignal.timeout(20000) });
       if (r.ok) {
         const hasil = parseAtom(await r.text());
@@ -2112,11 +3120,29 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/os/settings") return json(200, await osSettingsStatus());
       if (url.pathname === "/api/ram/adaptive") return json(200, await ramStatus());
       if (url.pathname === "/api/health")
-        return json(200, { ok: true, app: "asteros-backend", versi: versiSaatIni() });
+        return json(200, { ok: true, app: "asteros-backend",
+          versi: versiSaatIni(), platform: platformHost(),
+          port: portAktif, pid: process.pid,
+          tinydroidVersiBundel: TD_VERSI, tinydroidLisensi: TD_LISENSI });
       if (url.pathname === "/api/downloads")
         return json(200, { jobs: [...dlJobs.values()].map(jobJson) });
       if (url.pathname === "/api/apps/installed")
         return json(200, { apps: await installedApps() });
+      if (url.pathname === "/api/apps/icon") {
+        const id = String(url.searchParams.get("id") || "");
+        if (!id || !/^[A-Za-z0-9._-]+$/.test(id) || id.includes(".."))
+          return json(400, { error: "id ikon tidak valid" });
+        for (const [ext, mime] of [["png", "image/png"],
+            ["webp", "image/webp"], ["jpg", "image/jpeg"]]) {
+          try {
+            const buf = await readFile(join(dataDir, "icons", id + "." + ext));
+            res.writeHead(200, { ...headers, "Content-Type": mime,
+              "Cache-Control": "public, max-age=86400" });
+            return res.end(req.method === "HEAD" ? undefined : buf);
+          } catch {}
+        }
+        return json(404, { error: "ikon tidak ditemukan" });
+      }
       if (url.pathname === "/api/update/check")
         return json(200, await updateCheck(url.searchParams.get("force") === "1"));
       if (url.pathname === "/api/webapps") return json(200, { webapps: await readWebapps() });
@@ -2554,6 +3580,10 @@ if (url.pathname === "/api/flatpak/icon") {
       return json(200, { ok: true, path: rel, ukuran: buf.length });
     }
 
+    if (req.method === "POST" && url.pathname === "/api/android/tinydroid/install") {
+      const r = await installTinydroid();
+      return json(r.code, r.body);
+    }
     if (req.method === "POST" && url.pathname === "/api/android/tinydroid/start") {
       const r = await startTinydroid(null);
       return json(r.ok ? 200 : 502, r);
@@ -2591,13 +3621,21 @@ if (url.pathname === "/api/flatpak/icon") {
       const { abs } = safePath("APK/" + nama);
       await writeFile(abs, buf);
       const info = parseApk(buf);
-      const antrean = await queueAdd({ nama, ukuran: buf.length, sumber: "sideload",
+      const meta = apkMetaBuf(buf);
+      const packageId = meta.packageId || "";
+      const label = labelTerbaik(meta, "", packageId, nama);
+      const idApp = packageId || stemBerkas(nama);
+      const antrean = await queueAdd({ nama, label, ukuran: buf.length,
+        sumber: "sideload", versi: meta.versi,
+        ...(packageId ? { packageId } : {}),
         status: "antre — siap dipasang ke Tinydroid", info,
         ditambah: new Date().toISOString() });
-      await registerApp({ id: stemBerkas(nama), nama: stemBerkas(nama),
-        jenis: "android", packageId: null, versi: "", ukuran: buf.length,
-        ikon: "", status: "antre — siap dipasang ke Tinydroid",
+      await registerApp({ id: idApp, nama: label, label,
+        jenis: "android", packageId: packageId || null, versi: meta.versi,
+        ukuran: buf.length, ikon: await simpanIkonApk(idApp, meta),
+        status: "antre — siap dipasang ke Tinydroid",
         sumber: "sideload", berkas: "APK/" + nama, url: "",
+        labelDicek: true, metaApkUkuran: buf.length,
         ditambah: new Date().toISOString() });
       await addNotif(`APK ${nama} masuk antrean`,
         "Tersimpan persisten; pasang dari jendela Android.", "android");
@@ -2759,6 +3797,32 @@ await ensureData();
 setInterval(() => {
   if (ramMode === "auto") evaluateRamAuto().catch(() => {});
 }, RAM_INTERVAL_MS).unref();
-server.listen(port, host, () => {
-  console.log(`AsterOS backend: http://${host}:${port}/  (COOP/COEP, terminal asli, data persisten)`);
+// Host menyetel PORT eksplisit + mengelola fallback; manual tanpa PORT:
+// coba 8787..8796 supaya backend tetap on walau 8787 diduduki aplikasi
+// lain. Port terpilih ditulis ke data/backend-port.json (identitas).
+let portAktif = port;
+const kandidatPort = process.env.PORT ? [port]
+  : Array.from({ length: 10 }, (_, i) => 8787 + i);
+let indeksPort = 0;
+server.on("error", err => {
+  if (err.code === "EADDRINUSE" && indeksPort + 1 < kandidatPort.length) {
+    indeksPort++;
+    console.error(`port ${portAktif} dipakai aplikasi lain, coba ${kandidatPort[indeksPort]}`);
+    portAktif = kandidatPort[indeksPort];
+    server.listen(portAktif, host);
+  } else {
+    console.error("AsterOS backend gagal listen:", err.message);
+    process.exit(1);
+  }
+});
+server.listen(portAktif, host, async () => {
+  console.log(`AsterOS backend: http://${host}:${portAktif}/  (COOP/COEP, terminal asli, data persisten)`);
+  try {
+    await ensureData();
+    await writeFile(join(dataDir, "backend-port.json"), JSON.stringify({
+      app: "asteros-backend", versi: versiSaatIni(),
+      platform: platformHost(), port: portAktif, pid: process.pid,
+      mulaiPada: new Date().toISOString(),
+    }, null, 2), "utf8");
+  } catch {}
 });

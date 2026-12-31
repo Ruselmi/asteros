@@ -1,0 +1,13 @@
+# Image OCI dari rootfs hasil scripts/build-rootfs.sh:
+#   sh scripts/build-rootfs.sh
+#   docker build -t asteros-alpine-android .        (atau podman)
+#   docker run --rm -v "$PWD/cache/F-Droid.apk:/tmp/test.apk:ro" \
+#     -v "$PWD/out:/run/asteros" asteros-alpine-android /tmp/test.apk 540x960
+# Frame muncul di out/frame.png; input: echo "tap 270 480" > out/input
+# Catatan: sandbox user-namespace Droiduin mati di container bawaan
+# (DROIDUIN_NO_USERNS=1); untuk sandbox penuh perlu --privileged/userns.
+FROM scratch
+ADD asteros-alpine-android-rootfs.tar.zst /
+ENV HOME=/root XDG_RUNTIME_DIR=/run/asteros/xdg
+ENTRYPOINT ["/opt/asteros-android/session.sh"]
+CMD ["/tmp/test.apk", "540x960"]

@@ -850,6 +850,56 @@ body.perf-lite #dlPanel{backdrop-filter:none}
 .updmatch{font-size:11.5px;font-weight:800;color:#7BD88F;border:1px solid rgba(123,216,143,.55);padding:3px 9px;border-radius:999px}
 .updnotes{white-space:pre-wrap;word-break:break-word;color:var(--muted);font-size:13.5px;line-height:1.6}
 
+/* ===== v0.1.2: PiP semua jendela + animasi buka/tutup/minimize/install =====
+   Akar PiP macet di HP: body.phone .win & @media(max-width:700px) .win memakai
+   left/top/width/height !important, jadi drag/resize inline tidak pernah menang.
+   PiP sekarang geometrinya lewat CSS var --pip-* dengan !important + spesifisitas
+   sama/lebih tinggi dan urutan paling akhir, jadi inline var dari JS selalu menang. */
+body.phone .win.pip,.win.pip{
+  left:var(--pip-x,auto)!important;top:var(--pip-y,auto)!important;
+  right:auto!important;bottom:auto!important;
+  width:var(--pip-w,340px)!important;height:var(--pip-h,240px)!important;
+  min-width:200px;min-height:140px;border-radius:14px}
+.win.pip .titlebar{cursor:grab;touch-action:none;position:relative;z-index:7}
+.win.pip .resize{display:block!important;width:34px;height:34px;z-index:8;touch-action:none;cursor:nwse-resize}
+.win.pip .pipbar{z-index:6;pointer-events:none}
+.win.pip .pipbar button{pointer-events:auto}
+@media (hover:none){.win.pip .pipbar{opacity:1}}
+/* iframe jangan menelan pointermove saat drag/resize (drag macet di atas iframe) */
+body.dragging-win iframe,body.dragging-win video{pointer-events:none!important}
+body.dragging-win{cursor:grabbing}
+.tbtn[data-act=pip]{width:auto;min-width:52px;padding:0 9px;display:inline-flex;align-items:center;gap:4px;
+  font-size:12px;font-weight:700}
+.tbtn[data-act=pip] svg{width:16px;height:16px;flex:none}
+.tbtn[data-act=pip].on{background:color-mix(in srgb,var(--accent) 32%,transparent);
+  border-color:var(--accent);color:var(--text)}
+@media (max-width:700px){.tbtn[data-act=pip]{min-width:48px;padding:0 7px}}
+/* animasi hanya transform/opacity; mati di reduce-motion/perf-lite/potato/lite */
+.win.anim-in{transition:transform .38s cubic-bezier(.22,1.2,.36,1),opacity .3s ease}
+.win.anim-out{transition:transform .32s cubic-bezier(.5,0,.8,.4),opacity .28s ease}
+.win.anim-pip{transition:transform .3s cubic-bezier(.22,1.15,.36,1),opacity .25s ease}
+body.perf-lite .win.anim-in,body.perf-lite .win.anim-out,body.perf-lite .win.anim-pip,
+body.profile-potato .win.anim-in,body.profile-potato .win.anim-out,body.profile-potato .win.anim-pip,
+body.profile-lite .win.anim-in,body.profile-lite .win.anim-out,body.profile-lite .win.anim-pip,
+body.reduce-motion .win.anim-in,body.reduce-motion .win.anim-out,body.reduce-motion .win.anim-pip{
+  transition:none!important;animation:none!important}
+@media (prefers-reduced-motion:reduce){
+  .win.anim-in,.win.anim-out,.win.anim-pip{transition:none!important;animation:none!important}}
+/* install selesai -> ikon masuk launcher/dock dengan highlight */
+@keyframes justInstalled{
+  0%{transform:scale(.6);opacity:0;outline:3px solid var(--accent);outline-offset:2px}
+  55%{transform:scale(1.12);opacity:1}
+  100%{transform:scale(1);opacity:1;outline:3px solid transparent;outline-offset:6px}}
+.app.just-installed,.dockitem.just-installed .dockico{animation:justInstalled 1.5s cubic-bezier(.22,1.2,.36,1) 2}
+.app.just-installed{border-color:var(--accent)}
+body.reduce-motion .app.just-installed,body.reduce-motion .dockitem.just-installed .dockico,
+body.perf-lite .app.just-installed,body.perf-lite .dockitem.just-installed .dockico,
+body.profile-potato .app.just-installed,body.profile-potato .dockitem.just-installed .dockico,
+body.profile-lite .app.just-installed,body.profile-lite .dockitem.just-installed .dockico{animation:none!important}
+@media (prefers-reduced-motion:reduce){.app.just-installed,.dockitem.just-installed .dockico{animation:none!important}}
+#installedBox .app small{word-break:break-all;text-transform:none}
+.docktip small{display:block;font-size:10.5px;font-weight:500;color:var(--muted);word-break:break-all}
+
 </style>
 </head>
 <body class="m3e">
@@ -888,7 +938,7 @@ body.perf-lite #dlPanel{backdrop-filter:none}
 
 <section id="launcher" aria-label="Launcher">
   <h2>Aplikasi</h2>
-  <p class="sub">Linux, Android, dan web dalam satu desktop. Tutup jendela tidak mematikan aplikasi. Pintasan: Ctrl+K launcher · Ctrl+Shift+Q tutup jendela aktif · Esc tutup panel.</p>
+  <p class="sub">Linux, Android, dan web dalam satu desktop. Minimize = tetap jalan di background, tutup (✕) = aplikasi ditutup. Pintasan: Ctrl+K launcher · Ctrl+Shift+Q tutup jendela aktif · Esc tutup panel.</p>
   <input id="search" placeholder="Cari aplikasi, berkas, pengaturan…" autocomplete="off">
   <div id="searchResults"></div><div class="apps" id="launcherApps"></div>
   <div class="modes" id="modes">
@@ -931,7 +981,78 @@ body.perf-lite #dlPanel{backdrop-filter:none}
 <script>
 "use strict";
 const $=s=>document.querySelector(s);
-let zTop=10, focused=null, curDesk=1;
+let zTop=10, focused=null, curDesk=1, pipZ=9000;
+
+/* ---- nama aplikasi Android: label asli dulu, package hanya subteks ----
+   Backend kadang mengirim nama=packageId (mis. com.aurora.store). Shell wajib
+   menampilkan label/namaTampil/displayName/title/appName bila ada; bila nama
+   kosong/sama package/berbentuk package, rapikan package jadi nama terbaca. */
+const PKG_LABELS={"org.fdroid.fdroid":"F-Droid","com.aurora.store":"Aurora Store",
+  "com.google.android.gms":"microG","org.schabi.newpipe":"NewPipe","com.termux":"Termux",
+  "org.videolan.vlc":"VLC","net.osmand.plus":"OsmAnd","com.fsck.k9":"K-9 Mail",
+  "org.thoughtcrime.securesms":"Signal","de.danoeh.antennapod":"AntennaPod",
+  "org.mozilla.fennec_fdroid":"Firefox","im.vector.app":"Element",
+  "com.kunzisoft.keepass.libre":"KeePassDX"};
+function looksLikePkg(s){
+  return /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/i.test(String(s||"").trim())}
+function prettyPkg(pkg){
+  const raw=String(pkg||"").trim().replace(/\.apk$/i,"");
+  if(!raw)return "Aplikasi";
+  if(PKG_LABELS[raw])return PKG_LABELS[raw];
+  if(!looksLikePkg(raw))
+    return raw.replace(/[-_]+/g," ").replace(/\s+/g," ").trim()
+      .replace(/\b\w/g,c=>c.toUpperCase());
+  let parts=raw.split(".").filter(Boolean);
+  const drop=new Set(["com","org","net","io","app","apps","android","google","www"]);
+  while(parts.length>1&&drop.has(parts[0].toLowerCase()))parts.shift();
+  parts=parts.filter(x=>x.toLowerCase()!=="android");
+  if(!parts.length)parts=raw.split(".").slice(-1);
+  const generic=new Set(["store","mail","browser","client","mobile","app","player",
+    "music","chat","messenger","maps","notes","files","gallery","camera"]);
+  let take=parts.slice(-1);
+  if(parts.length>1&&generic.has(parts[parts.length-1].toLowerCase()))
+    take=parts.slice(-2);
+  const word=w=>w.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[-_]+/g," ")
+    .split(" ").filter(Boolean)
+    .map(x=>x.length<=3?x.toUpperCase():x.charAt(0).toUpperCase()+x.slice(1))
+    .join(" ");
+  return take.map(word).join(" ")||"Aplikasi";
+}
+function appLabel(a){
+  if(!a)return "Aplikasi";
+  if(typeof a==="string")return looksLikePkg(a)?prettyPkg(a):a;
+  const pkg=a.packageId||a.package||a.pkg||"";
+  for(const k of ["label","namaTampil","displayName","appName","title"]){
+    const v=a[k]&&String(a[k]).trim();
+    if(v&&v!==pkg&&!looksLikePkg(v))return v;
+  }
+  const nama=String(a.nama||a.name||"").trim();
+  if(nama&&nama!==pkg&&!(pkg&&looksLikePkg(nama)))return nama;
+  if(pkg)return prettyPkg(pkg);
+  if(nama&&looksLikePkg(nama)&&a.jenis!=="web"&&a.jenis!=="artcraft")
+    return prettyPkg(nama);
+  return nama||"Aplikasi";
+}
+window.__asterAppLabel=appLabel;window.__asterPrettyPkg=prettyPkg;
+function motionAllowed(){
+  return !document.body.classList.contains("reduce-motion")&&
+    !document.body.classList.contains("perf-lite")&&
+    !document.body.classList.contains("profile-potato")&&
+    !document.body.classList.contains("profile-lite")&&
+    !document.body.classList.contains("game-extreme")&&
+    !matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+window.__asterMotionAllowed=motionAllowed;
+function highlightInstalled(appid){
+  if(!appid)return;
+  document.querySelectorAll(
+    '.app[data-appid="'+appid+'"],#tasks .dockitem[data-appid="'+appid+'"]')
+    .forEach(el=>{el.classList.remove("just-installed");
+      void el.offsetWidth;el.classList.add("just-installed");
+      setTimeout(()=>el.classList.remove("just-installed"),3200)});
+}
+window.__asterHighlightInstalled=highlightInstalled;
+
 
 
 /* ---- backend AsterOS (/api/status, /api/containers) ---- */
@@ -1132,7 +1253,7 @@ async function queueListHtml(){
   const r=await asterApiFull("/api/android");
   if(!r.ok)return '<p style="color:var(--muted)">Backend tidak terhubung.</p>';
   if(!r.data.antrean.length)return '<p style="color:var(--muted)">Antrean install kosong.</p>';
-  return r.data.antrean.map(a=>`<div class="listrow"><div class="grow"><b>${esc(a.nama)}</b><br><small>${esc(a.sumber||"")} ${esc(a.versi||"")} · ${fmtSize(a.ukuran||0)} · ${esc(a.status)}</small></div></div>`).join("");
+  return r.data.antrean.map(a=>`<div class="listrow"><div class="grow"><b>${esc(appLabel(a))}</b><br><small>${a.packageId?esc(a.packageId)+" · ":""}${esc(a.sumber||"")} ${esc(a.versi||"")} · ${fmtSize(a.ukuran||0)} · ${esc(a.status)}</small></div></div>`).join("");
 }
 function fdroidBody(){
   const d=document.createElement("div");d.className="body";
@@ -1270,7 +1391,7 @@ function fdroidBody(){
       android.forEach(a=>{
         const row=document.createElement("div");row.className="listrow";
         row.innerHTML=`<span style="flex:none;width:44px;height:44px;display:grid;place-items:center">${window.__asterInstGlyph?window.__asterInstGlyph(a):""}</span>
-          <div class="grow"><b>${esc(a.nama||a.packageId||"")}</b><br>
+          <div class="grow"><b>${esc(appLabel(a))}</b><br>
           <small>${esc(a.packageId||"")}${a.versi?" · v"+esc(a.versi):""}${a.ukuran?" · "+fmtSize(a.ukuran):""}${a.status?" · "+esc(a.status):""}</small></div>`;
         const open=document.createElement("button");
         open.className="btn";open.textContent="Buka";
@@ -1592,7 +1713,7 @@ show();return d}
 const apps={
   terminal:{name:"Terminal Alpine",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#D0BCFF" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M12 15h5"/></svg>',w:620,h:400,body:termBody},
   files:{name:"Berkas",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#facc15" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',w:560,h:380,body:filesBody},
-  android:{name:"Android · Tinydroid",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#EFB8C8" stroke-width="2" stroke-linecap="round"><rect x="5" y="8" width="14" height="10" rx="3"/><path d="M8 8l-2-3M16 8l2-3M9 13h.01M15 13h.01M9 21v-3M15 21v-3"/></svg>',w:400,h:620,body:androidBody},
+  android:{name:"Android · Droiduin",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#EFB8C8" stroke-width="2" stroke-linecap="round"><rect x="5" y="8" width="14" height="10" rx="3"/><path d="M8 8l-2-3M16 8l2-3M9 13h.01M15 13h.01M9 21v-3M15 21v-3"/></svg>',w:400,h:620,body:androidBody},
   docs:{name:"Dokumen",glyph:'<svg viewBox="0 0 24 24"><path d="M6 1.8h8.2L19 6.6V22a1.6 1.6 0 0 1-1.6 1.6H6A1.6 1.6 0 0 1 4.4 22V3.4A1.6 1.6 0 0 1 6 1.8z" fill="#185ABD"/><path d="M14 1.8v5h5" fill="#7FB0E8"/><path d="M7.6 10.4h8.8M7.6 13.6h8.8M7.6 16.8h5.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>',w:980,h:700,body:docsBody},
   store:{name:"Toko Aplikasi",glyph:'<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round"><path d="M4 7h16l-1.5 12h-13z"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></svg>',w:560,h:520,body:storeBody},
   aurora:{name:"Aurora Store",glyph:'<img class="appico" data-appico="aurora" alt="" referrerpolicy="no-referrer" src="https://f-droid.org/repo/com.aurora.store/en-US/icon.png">',w:560,h:540,body:auroraBody},
@@ -1614,76 +1735,228 @@ const state={}; // id -> {el, alive, pip}
 function openApp(id){
   $("#launcher").classList.remove("open");
   if(state[id]){show(id);return}
-  const a=apps[id], el=document.createElement("section");
+  const a=apps[id];if(!a)return;
+  const el=document.createElement("section");
   el.className="win"; el.dataset.app=id;
   const n=Object.keys(state).length;
   const W=Math.min(a.w,innerWidth-24),H=Math.min(a.h,innerHeight-140);el.style.cssText=`left:${Math.max(8,Math.min(90+n*36,innerWidth-W-8))}px;top:${Math.max(8,Math.min(50+n*30,innerHeight-H-90))}px;width:${W}px;height:${H}px;z-index:${++zTop}`;
-  el.innerHTML=`<div class="titlebar"><span class="dot"></span><span class="t">${a.glyph} ${a.name}</span>
+  el.innerHTML=`<div class="titlebar"><span class="dot"></span><span class="t">${a.glyph} ${esc(a.name)}</span>
+    <button class="tbtn" data-act="pip" title="Picture in Picture (PiP) — melayang di atas workspace lain" aria-label="Picture in Picture" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1"/></svg>PiP</button>
     <button class="tbtn" data-act="snap" title="Snap jendela">⊞</button>
-    <button class="tbtn" data-act="pip" title="Picture in Picture">⧉</button>
-    <button class="tbtn" data-act="min" title="Ke background">–</button>
+    <button class="tbtn" data-act="min" title="Minimize ke background (titik dock tetap ada)">–</button>
     <button class="tbtn" data-act="max" title="Penuh">▢</button>
-    <button class="tbtn" data-act="close" title="Tutup jendela, aplikasi tetap jalan">✕</button></div>
-    <div class="body"></div><div class="resize"></div>`;
+    <button class="tbtn" data-act="close" title="Tutup aplikasi (titik dock hilang)">✕</button></div>
+    <div class="body"></div><div class="resize" title="Seret untuk mengubah ukuran"></div>`;
   $("#desktop").appendChild(el);
-  state[id]={el,alive:true,pip:false,desk:curDesk};
+  state[id]={el,alive:true,pip:false,minimized:false,desk:curDesk,prevGeom:null};
   const bodyEl=el.querySelector(".body");
   const content=a.body(bodyEl);
   if(content&&content!==bodyEl)bodyEl.replaceWith(content);
   el.addEventListener("pointerdown",()=>focus(id));
   bindCtx(el.querySelector(".titlebar"),(x,y)=>showCtx(x,y,windowCtxItems(id),apps[id].name));
   el.querySelectorAll(".tbtn").forEach(b=>b.onclick=e=>{e.stopPropagation();act(id,b.dataset.act)});
+  el.querySelector(".titlebar").addEventListener("dblclick",e=>{
+    if(!e.target.closest?.(".tbtn"))act(id,"pip")});
   drag(el,el.querySelector(".titlebar"));
   resize(el,el.querySelector(".resize"));
   focus(id); renderTasks();
 }
-function focus(id){focused=id;for(const k in state){state[k].el.classList.toggle("focused",k===id)}if(state[id])state[id].el.style.zIndex=++zTop;renderTasks()}
-function show(id){state[id].el.style.display="flex";focus(id)}
+function pipBtnSync(id){
+  const s=state[id];if(!s)return;
+  const b=s.el.querySelector('.tbtn[data-act="pip"]');
+  if(b){b.classList.toggle("on",!!s.pip);
+    b.setAttribute("aria-pressed",s.pip?"true":"false");
+    b.title=s.pip?"Keluar PiP (kembali ke ukuran/posisi semula)"
+      :"Picture in Picture (PiP) — melayang di atas workspace lain"}
+}
+function geomOf(el){
+  return{left:el.style.left,top:el.style.top,right:el.style.right,
+    bottom:el.style.bottom,width:el.style.width,height:el.style.height,
+    full:el.dataset.full||""};
+}
+function applyGeom(el,g){
+  el.style.left=g.left||"";el.style.top=g.top||"";
+  el.style.right=g.right||"";el.style.bottom=g.bottom||"";
+  el.style.width=g.width||"";el.style.height=g.height||"";
+  el.dataset.full=g.full||"";
+}
+function resolveWinId(id){
+  if(state[id])return id;
+  /* app dinamis yang jendelanya app lain: fdroid/aurora/microg -> android,
+     installed android -> android, installed web/artcraft -> webapp/artcraft */
+  if((id==="fdroid"||id==="aurora"||id==="microg")&&state.android)return "android";
+  const a=apps[id],inst=a&&a.installed;
+  if(inst){
+    if(inst.jenis==="android"&&state.android)return "android";
+    if(inst.jenis==="artcraft"&&state.artcraft)return "artcraft";
+    if(inst.jenis==="linux"&&state.terminal)return "terminal";
+    if(inst.url)for(const k in state)
+      if(apps[k]&&apps[k].webapp&&apps[k].webapp.url===inst.url)return k;
+  }
+  return null;
+}
+function openAsPip(id,opener){
+  const go=()=>{
+    const rid=resolveWinId(id);
+    if(!rid)return false;
+    if(state[rid].minimized||state[rid].el.style.display==="none")show(rid);
+    if(!state[rid].pip)act(rid,"pip");else focus(rid);
+    return true;
+  };
+  if(go())return;
+  if(opener)opener();else openApp(id);
+  if(go())return;
+  /* launchRealApp/openInstalled async: tunggu jendela aslinya muncul */
+  let tries=0;
+  const t=setInterval(()=>{if(go()||++tries>40)clearInterval(t)},100);
+}
+window.__asterOpenAsPip=openAsPip;
+function focus(id){
+  if(!state[id])return;
+  focused=id;
+  for(const k in state)state[k].el.classList.toggle("focused",k===id);
+  if(state[id].pip)
+    state[id].el.style.setProperty("z-index",String(++pipZ),"important");
+  else state[id].el.style.zIndex=++zTop;
+  renderTasks();
+}
+function show(id){
+  const s=state[id];if(!s)return;
+  s.minimized=false;s.el.style.display="flex";focus(id);
+}
+function closeWin(id){
+  const s=state[id];if(!s)return;
+  const name=apps[id]?apps[id].name:id;
+  s.el.querySelectorAll("video,audio").forEach(m=>{
+    try{m.pause();if(m.srcObject)m.srcObject.getTracks?.().forEach(t=>t.stop())}catch(e){}});
+  s.el.querySelectorAll("iframe").forEach(f=>{try{f.src="about:blank"}catch(e){}});
+  delete state[id];
+  s.el.remove();
+  if(focused===id){
+    const rest=Object.keys(state).filter(k=>!state[k].minimized&&
+      state[k].el.style.display!=="none");
+    focused=rest.length?rest[rest.length-1]:null;
+    if(focused)for(const k in state)
+      state[k].el.classList.toggle("focused",k===focused);
+  }
+  document.dispatchEvent(new CustomEvent("aster-app-closed",{detail:{id}}));
+  renderTasks();
+  toast(name+" ditutup");
+}
 function act(id,what){
+  const rid=resolveWinId(id);
+  if(!rid){
+    if(apps[id])toast(apps[id].name+" belum terbuka — buka dulu, lalu PiP");
+    return;
+  }
+  id=rid;
   const s=state[id],el=s.el;
-  if(what==="close"||what==="min"){el.style.display="none";renderTasks();toast(apps[id].name+" tetap jalan di background")}
+  if(what==="close"){closeWin(id);return}
+  if(what==="min"){
+    s.minimized=true;el.style.display="none";renderTasks();
+    toast(apps[id].name+" di background (titik dock tetap ada)");return;
+  }
   if(what==="snap"){snapMenu(id);return}
-  if(what==="pip"){s.pip=!s.pip;el.classList.toggle("pip",s.pip);
-    if(s.pip){el.dataset.prev=el.style.cssText;el.style.cssText=`right:16px;bottom:16px;left:auto;top:auto;width:340px;height:240px;z-index:${++zTop}`}
-    else if(el.dataset.prev){el.style.cssText=el.dataset.prev}
-    focus(id)}
-  if(what==="max"){const full=el.dataset.full==="1";
-    if(full){el.style.cssText=el.dataset.prev||el.style.cssText;el.dataset.full=""}
-    else{el.dataset.prev=el.style.cssText;el.style.cssText=`left:8px;top:8px;width:calc(100% - 16px);height:calc(100% - 16px);z-index:${++zTop}`;el.dataset.full="1"}
-    focus(id)}
+  if(what==="pip"){
+    if(!s.pip){
+      s.prevGeom=geomOf(el);
+      const desk=$("#desktop").getBoundingClientRect();
+      const w=Math.max(200,Math.min(360,desk.width-24,
+        desk.width<=700?desk.width*0.64:360));
+      const h=Math.max(140,Math.min(260,desk.height-24,
+        desk.height<=700?desk.height*0.36:260));
+      el.style.setProperty("--pip-w",w+"px");
+      el.style.setProperty("--pip-h",h+"px");
+      el.style.setProperty("--pip-x",Math.max(8,desk.width-w-16)+"px");
+      el.style.setProperty("--pip-y",Math.max(8,desk.height-h-16)+"px");
+      s.pip=true;s.minimized=false;
+      el.classList.add("pip");el.style.display="flex";
+      el.style.setProperty("z-index",String(++pipZ),"important");
+      pipBtnSync(id);focus(id);
+      toast(apps[id].name+" jadi PiP — seret judulnya, sudut kanan-bawah untuk ukuran");
+    }else{
+      s.pip=false;el.classList.remove("pip");
+      ["--pip-x","--pip-y","--pip-w","--pip-h"]
+        .forEach(v=>el.style.removeProperty(v));
+      el.style.removeProperty("z-index");
+      if(s.prevGeom)applyGeom(el,s.prevGeom);
+      s.prevGeom=null;s.minimized=false;el.style.display="flex";
+      pipBtnSync(id);focus(id);
+    }
+    renderTasks();return;
+  }
+  if(what==="max"){
+    if(s.pip)act(id,"pip");
+    const full=el.dataset.full==="1";
+    if(full){if(s.maxGeom)applyGeom(el,s.maxGeom);el.dataset.full=""}
+    else{s.maxGeom=geomOf(el);
+      el.style.cssText=`left:8px;top:8px;right:auto;bottom:auto;width:calc(100% - 16px);height:calc(100% - 16px);z-index:${++zTop}`;
+      el.dataset.full="1"}
+    focus(id);return;
+  }
 }
 function drag(el,handle){
   handle.addEventListener("pointerdown",e=>{
     if(e.target.closest?.(".tbtn"))return;
+    e.preventDefault();
+    const id=el.dataset.app;
     const r=el.getBoundingClientRect(),dx=e.clientX-r.left,dy=e.clientY-r.top;
     const desk=$("#desktop").getBoundingClientRect();
     let nx=r.left-desk.left,ny=r.top-desk.top,raf=0;
-    el.classList.add("dragging");
+    el.classList.add("dragging");document.body.classList.add("dragging-win");
+    try{handle.setPointerCapture(e.pointerId)}catch(err){}
     const move=ev=>{
-      nx=Math.max(0,Math.min(innerWidth-80,ev.clientX-dx))-desk.left;
-      ny=Math.max(0,Math.min(innerHeight-120,ev.clientY-dy))-desk.top;
+      nx=Math.max(-r.width+110,Math.min(desk.width-60,ev.clientX-dx-desk.left));
+      ny=Math.max(0,Math.min(desk.height-44,ev.clientY-dy-desk.top));
       if(raf)return;
       raf=requestAnimationFrame(()=>{raf=0;
         el.style.transform=`translate(${nx-(r.left-desk.left)}px,${ny-(r.top-desk.top)}px)`});
     };
-    const up=()=>{removeEventListener("pointermove",move);removeEventListener("pointerup",up);
+    const up=()=>{
+      removeEventListener("pointermove",move);removeEventListener("pointerup",up);
+      removeEventListener("pointercancel",up);
       cancelAnimationFrame(raf);el.classList.remove("dragging");
-      el.style.transform="";el.style.left=nx+"px";el.style.top=ny+"px";
-      el.style.right="auto";el.style.bottom="auto"};
+      document.body.classList.remove("dragging-win");
+      el.style.transform="";
+      if(state[id]&&state[id].pip){
+        el.style.setProperty("--pip-x",nx+"px");
+        el.style.setProperty("--pip-y",ny+"px");
+      }else{
+        el.style.left=nx+"px";el.style.top=ny+"px";
+        el.style.right="auto";el.style.bottom="auto";
+      }
+    };
     addEventListener("pointermove",move);addEventListener("pointerup",up);
+    addEventListener("pointercancel",up);
   });
 }
 function resize(el,handle){
-  handle.addEventListener("pointerdown",e=>{e.stopPropagation();
-    const r=el.getBoundingClientRect(),x=e.clientX,y=e.clientY;let raf=0,last=null;
-    el.classList.add("dragging");
+  handle.addEventListener("pointerdown",e=>{
+    e.preventDefault();e.stopPropagation();
+    const id=el.dataset.app,isPip=!!(state[id]&&state[id].pip);
+    const r=el.getBoundingClientRect(),x=e.clientX,y=e.clientY;
+    const desk=$("#desktop").getBoundingClientRect();
+    let raf=0,last=null,nw=r.width,nh=r.height;
+    el.classList.add("dragging");document.body.classList.add("dragging-win");
+    try{handle.setPointerCapture(e.pointerId)}catch(err){}
     const move=ev=>{last=ev;if(raf)return;
       raf=requestAnimationFrame(()=>{raf=0;if(!last)return;
-        el.style.width=Math.max(260,r.width+last.clientX-x)+"px";
-        el.style.height=Math.max(180,r.height+last.clientY-y)+"px"})};
-    const up=()=>{removeEventListener("pointermove",move);removeEventListener("pointerup",up);
-      cancelAnimationFrame(raf);el.classList.remove("dragging")};
+        nw=Math.max(isPip?200:260,
+          Math.min(desk.width-(r.left-desk.left)-4,r.width+last.clientX-x));
+        nh=Math.max(isPip?140:180,
+          Math.min(desk.height-(r.top-desk.top)-4,r.height+last.clientY-y));
+        if(isPip){
+          el.style.setProperty("--pip-w",nw+"px");
+          el.style.setProperty("--pip-h",nh+"px");
+        }else{el.style.width=nw+"px";el.style.height=nh+"px"}})};
+    const up=()=>{
+      removeEventListener("pointermove",move);removeEventListener("pointerup",up);
+      removeEventListener("pointercancel",up);
+      cancelAnimationFrame(raf);el.classList.remove("dragging");
+      document.body.classList.remove("dragging-win");
+    };
     addEventListener("pointermove",move);addEventListener("pointerup",up);
+    addEventListener("pointercancel",up);
   });
 }
 
@@ -1693,8 +1966,11 @@ function snapTo(id,pos){
     left:[0,0,W/2,H],right:[W/2,0,W/2,H],top:[0,0,W,H/2],bottom:[0,H/2,W,H/2],
     tl:[0,0,W/2,H/2],tr:[W/2,0,W/2,H/2],bl:[0,H/2,W/2,H/2],br:[W/2,H/2,W/2,H/2],
     full:[0,0,W,H]}[pos];
-  el.style.cssText=`left:${m[0]+4}px;top:${m[1]+4}px;width:${m[2]-8}px;height:${m[3]-8}px;z-index:${++zTop}`;
-  el.classList.remove("pip");state[id].pip=false;focus(id);
+  el.classList.remove("pip");state[id].pip=false;state[id].prevGeom=null;
+  state[id].minimized=false;
+  ["--pip-x","--pip-y","--pip-w","--pip-h"].forEach(v=>el.style.removeProperty(v));
+  el.style.cssText=`left:${m[0]+4}px;top:${m[1]+4}px;right:auto;bottom:auto;width:${m[2]-8}px;height:${m[3]-8}px;z-index:${++zTop};display:flex`;
+  pipBtnSync(id);focus(id);
 }
 function snapMenu(id){
   document.querySelectorAll(".snapmenu").forEach(x=>x.remove());
@@ -1710,7 +1986,8 @@ function renderDesks(){
   [1,2].forEach(n=>{const b=document.createElement("button");
     b.className="desk"+(n===curDesk?" on":"");b.textContent=n;b.title="Workspace "+n;
     b.onclick=()=>{curDesk=n;
-      for(const id in state)state[id].el.style.display=state[id].desk===n?"flex":"none";
+      for(const id in state)state[id].el.style.display=
+        (!state[id].minimized&&(state[id].desk===n||state[id].pip))?"flex":"none";
       renderDesks();renderTasks();toast("Workspace "+n)};
     d.appendChild(b)});
 }
@@ -1720,7 +1997,7 @@ function renderTasks(){
     const b=document.createElement("button");
     b.className="task"+(id===focused&&state[id].el.style.display!=="none"?" active":"")+(state[id].el.style.display==="none"?" bg":"");
     b.innerHTML=`<span class="alive"></span>${apps[id].glyph}<span class="tname">${apps[id].name}${state[id].pip?" · PiP":""}</span>`;
-    b.onclick=()=>{const s=state[id];if(s.el.style.display==="none")show(id);else if(focused===id)s.el.style.display="none",renderTasks();else focus(id)};
+    b.onclick=()=>{const s=state[id];if(s.minimized||s.el.style.display==="none")show(id);else if(focused===id)act(id,"min");else focus(id)};
     bindCtx(b,(x,y)=>showCtx(x,y,windowCtxItems(id),apps[id].name));
     t.appendChild(b);
   }
@@ -1811,7 +2088,7 @@ function windowCtxItems(id){
     {label:"Penuh / pulihkan",icon:"max",fn:()=>{show(id);act(id,"max")}},
     {sep:true},
     {label:"Ke background (minimize)",icon:"min",fn:()=>act(id,"min")},
-    {label:"Tutup jendela",icon:"close",fn:()=>act(id,"close")},
+    {label:"Tutup aplikasi",icon:"close",fn:()=>act(id,"close")},
   ];
 }
 let pendingSettingsCat=null;
@@ -2103,7 +2380,30 @@ function filesBody(body){
   render();
 }
 function androidBody(body){
-  body.innerHTML=`<p><span class="pill" id="tdPill">Tinydroid API 30 · memuat status…</span></p>
+  body.innerHTML=`<p><span class="pill" id="duPill">Android · Linux + Droiduin API 35 · memuat…</span></p>
+  <div class="honest" id="duStatus" style="margin-top:12px">Memuat status alpine-android dari backend…</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+    <button class="btn" id="duFdroid">Buka F-Droid asli (Droiduin)</button>
+    <button class="btn ghost" id="duStop" hidden>Matikan sesi</button>
+    <select id="duSize" aria-label="Ukuran layar Android" style="min-height:40px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;padding:0 10px">
+      <option value="540x960">540×960</option><option value="720x1280">720×1280</option>
+      <option value="960x540">960×540 landscape</option><option value="1280x720">1280×720 landscape</option>
+    </select>
+    <span class="pill" id="duFps" hidden>frame … fps</span>
+  </div>
+  <div id="duStage" hidden style="margin-top:12px;text-align:center">
+    <img id="duFrame" alt="Layar Android Droiduin" draggable="false" tabindex="0"
+      style="max-width:100%;max-height:62vh;border-radius:18px;background:#000;touch-action:none;cursor:pointer;outline-offset:3px">
+    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;justify-content:center">
+      <button class="chip" id="duBack">Kembali</button>
+      <button class="chip" id="duHome">Home</button>
+      <input id="duType" placeholder="Ketik teks lalu Enter — masuk ke aplikasi Android" autocomplete="off"
+        style="flex:1;min-width:180px;min-height:40px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:transparent;color:inherit">
+    </div>
+    <p style="color:var(--muted);font-size:12.5px;margin-top:8px">Klik/sentuh + geser langsung di layar Android. PiP jendela ini tetap jalan. Keyboard fisik: klik layar dulu lalu ketik.</p>
+  </div>
+  <hr style="opacity:.2;margin:18px 0">
+  <p><span class="pill" id="tdPill">Tinydroid API 30 · memuat status…</span></p>
   <div class="honest" id="tdStatus" style="margin-top:12px">Memuat status Tinydroid dari backend…</div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
     <button class="btn" id="tdStart">Jalankan Tinydroid</button>
@@ -2115,6 +2415,87 @@ function androidBody(body){
   <input type="file" accept=".apk" hidden id="apkfile">
   <div class="honest" style="margin-top:12px"><b>Jaringan APK ↔ Linux.</b> Dari dalam APK, host AsterOS terjangkau sebagai <code>10.0.2.2</code>: backend di <code>http://10.0.2.2:8787</code> (<code>/api/status</code>, <code>/api/exec</code>, <code>/api/files</code>), adb di <code>127.0.0.1:5555</code>, folder bersama <code>data/</code> muncul sebagai <code>/sdcard/Computer</code>. Container Alpine hidup di unkernel, jadi APK tidak menembak IP container langsung — backend yang meneruskan. Di VM ini Tinydroid menolak start (cek anti-abuse container), jadi APK belum bisa jalan di sini; buktinya di laptop, lihat PANDUAN-TINYDROID.md.</div>
   <h4 style="margin:16px 0 8px">Antrean install</h4><div id="apkQueue"><p style="color:var(--muted)">Memuat…</p></div>`;
+  /* ---- alpine-android: Linux + Droiduin, frame streaming + input ---- */
+  const duPill=body.querySelector("#duPill"),duStatus=body.querySelector("#duStatus"),
+    duStage=body.querySelector("#duStage"),duFrame=body.querySelector("#duFrame"),
+    duStop=body.querySelector("#duStop"),duFps=body.querySelector("#duFps"),
+    duSize=body.querySelector("#duSize"),duType=body.querySelector("#duType");
+  let duW=540,duH=960,duPoll=null,duFrames=0,duFpsT=Date.now(),duDown=null;
+  const duInput=payload=>asterApiFull("/api/android/droiduin/input",{method:"POST",body:payload});
+  function duPollStart(){
+    if(duPoll)return;duStage.hidden=false;duStop.hidden=false;duFps.hidden=false;
+    const tick=async()=>{
+      if(!document.contains(duFrame)){clearInterval(duPoll);duPoll=null;return}
+      try{
+        const r=await fetch("/api/android/droiduin/frame?t="+Date.now(),{cache:"no-store"});
+        if(r.ok){const b=await r.blob();const url=URL.createObjectURL(b);
+          const lama=duFrame.dataset.url;duFrame.src=url;duFrame.dataset.url=url;
+          if(lama)URL.revokeObjectURL(lama);
+          duFrames++;const kini=Date.now();
+          if(kini-duFpsT>=2000){duFps.textContent="frame "+(duFrames*1000/(kini-duFpsT)).toFixed(1)+" fps · "+Math.round(b.size/1024)+" KB";
+            duFrames=0;duFpsT=kini}}
+      }catch(e){}
+    };
+    tick();duPoll=setInterval(tick,90);
+  }
+  async function duRefresh(){
+    const r=await asterApiFull("/api/android/droiduin/status");
+    if(!r.ok){duPill.textContent="Droiduin · backend tidak terhubung";
+      duStatus.innerHTML="<b>Backend tidak terhubung.</b>";return}
+    const du=r.data;duW=du.lebar||540;duH=du.tinggi||960;
+    duPill.textContent="Android · Linux + Droiduin API 35 · "+
+      (du.berjalan?"berjalan":du.terpasang?"siap":"paket belum terpasang");
+    duStatus.innerHTML=`<b>${du.berjalan?"Berjalan":du.terpasang?"Siap":"Belum terpasang"}.</b> ${esc(du.catatan||"")}`+
+      (du.rootfs?`<br><small>Rootfs: <code>${esc(du.rootfs)}</code></small>`:"")+
+      (du.log&&du.log.length?`<br><small>${esc(du.log.slice(-3).join(" · "))}</small>`:"");
+    duStop.hidden=!du.berjalan;
+    if(du.berjalan)duPollStart();
+  }
+  async function duRun(payload,label){
+    duStatus.innerHTML="<b>Menjalankan "+esc(label)+" di Droiduin…</b> install + frame pertama bisa puluhan detik.";
+    const [w,h]=duSize.value.split("x").map(Number);
+    const x=await asterApiFull("/api/android/droiduin/start",
+      {method:"POST",timeout:120000,body:{...payload,lebar:w,tinggi:h}});
+    toast(x.ok?label+" jalan di Droiduin (Linux)":"Droiduin gagal: "+(x.error||"lihat status"));
+    duRefresh();if(x.ok)duPollStart();
+  }
+  body.querySelector("#duFdroid").onclick=async()=>{
+    const r=await asterApiFull("/api/android");
+    const q=(r.ok?r.data.antrean:[]).find(a=>a.packageId==="org.fdroid.fdroid");
+    if(q)duRun({nama:q.nama},"F-Droid asli");
+    else duRun({packageId:"org.fdroid.fdroid"},"F-Droid asli");
+  };
+  duStop.onclick=async()=>{await asterApiFull("/api/android/droiduin/stop",{method:"POST",body:{}});
+    clearInterval(duPoll);duPoll=null;duStage.hidden=true;toast("Sesi Droiduin dimatikan");duRefresh()};
+  duSize.onchange=async()=>{const [w,h]=duSize.value.split("x").map(Number);duW=w;duH=h;
+    const x=await duInput({jenis:"resize",lebar:w,tinggi:h});
+    toast(x.ok?"Layar Android "+w+"×"+h:"Resize gagal: "+x.error)};
+  const duPos=e=>{const r=duFrame.getBoundingClientRect();
+    return[Math.max(0,Math.min(duW-1,Math.round((e.clientX-r.left)*duW/r.width))),
+           Math.max(0,Math.min(duH-1,Math.round((e.clientY-r.top)*duH/r.height)))]};
+  duFrame.addEventListener("pointerdown",e=>{duFrame.focus();duDown={p:duPos(e),t:Date.now()};
+    duFrame.setPointerCapture(e.pointerId)});
+  duFrame.addEventListener("pointerup",async e=>{
+    if(!duDown)return;const [x2,y2]=duPos(e),[x1,y1]=duDown.p,ms=Date.now()-duDown.t;duDown=null;
+    if(Math.hypot(x2-x1,y2-y1)>24)await duInput({jenis:"swipe",x1,y1,x2,y2,ms:Math.max(120,Math.min(900,ms))});
+    else await duInput({jenis:"tap",x:x2,y:y2});
+  });
+  duFrame.addEventListener("keydown",async e=>{
+    const map={Enter:"Return",Escape:"Escape",Backspace:"BackSpace",Tab:"Tab",
+      ArrowUp:"Up",ArrowDown:"Down",ArrowLeft:"Left",ArrowRight:"Right",Delete:"Delete"};
+    if(map[e.key]){e.preventDefault();await duInput({jenis:"key",key:map[e.key]})}
+    else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey){e.preventDefault();
+      await duInput({jenis:"type",teks:e.key})}
+  });
+  duType.addEventListener("keydown",async e=>{
+    if(e.key!=="Enter")return;const teks=duType.value.trim();if(!teks)return;
+    const x=await duInput({jenis:"type",teks});
+    toast(x.ok?"Teks terkirim ke Android: "+teks:"Gagal kirim teks: "+x.error);
+    if(x.ok)duType.value="";
+  });
+  body.querySelector("#duBack").onclick=()=>duInput({jenis:"key",key:"Escape"});
+  body.querySelector("#duHome").onclick=()=>duInput({jenis:"key",key:"Home"});
+  duRefresh();
   const drop=body.querySelector("#apkdrop"),file=body.querySelector("#apkfile"),queue=body.querySelector("#apkQueue");
   const pill=body.querySelector("#tdPill"),stBox=body.querySelector("#tdStatus"),
         logBox=body.querySelector("#tdLog"),btnStart=body.querySelector("#tdStart"),
@@ -2143,18 +2524,20 @@ function androidBody(body){
     r.data.antrean.forEach(a=>{
       const row=document.createElement("div");row.className="listrow";
       const info=a.info||{};
-      row.innerHTML=`<div class="grow"><b>${esc(a.nama)}</b><br><small>${esc(a.sumber||"")} ${esc(a.versi||"")} · ${fmtSize(a.ukuran||0)} · ${esc(a.status)}<br>
+      row.innerHTML=`<div class="grow"><b>${esc(appLabel(a))}</b><br><small>${a.packageId?esc(a.packageId)+" · ":""}${esc(a.sumber||"")} ${esc(a.versi||"")} · ${fmtSize(a.ukuran||0)} · ${esc(a.status)}<br>
       zip ${info.zipValid?"valid":"tidak valid"} · manifest ${info.manifest?"ada":"tidak ada"} · dex ${(info.dex||[]).length} · ABI ${(info.abi||[]).join(", ")||"—"} · tanda tangan ${(info.tandaTangan||[]).length?"ada":"tidak ada"}</small></div>`;
-      const run=document.createElement("button");run.className="btn";run.textContent="Pasang & jalankan";
+      const runDu=document.createElement("button");runDu.className="btn";runDu.textContent="Jalankan di Droiduin";
+      runDu.onclick=()=>duRun({nama:a.nama},appLabel(a));
+      const run=document.createElement("button");run.className="btn ghost";run.textContent="Pasang & jalankan (Tinydroid)";
       run.onclick=async()=>{run.disabled=true;run.textContent="Memanggil Tinydroid…";
         const x=await asterApiFull("/api/android/run",{method:"POST",timeout:30000,body:{nama:a.nama}});
-        toast(x.ok?a.nama+" jalan di Tinydroid":"Tinydroid menolak: "+(x.error||"lihat status"));
+        toast(x.ok?appLabel(a)+" jalan di Tinydroid":"Tinydroid menolak: "+(x.error||"lihat status"));
         refresh()};
       const del=document.createElement("button");del.className="btn danger";del.textContent="Hapus";
-      del.onclick=async()=>{if(!confirm("Hapus "+a.nama+" dari antrean dan berkas?"))return;
+      del.onclick=async()=>{if(!confirm("Hapus "+appLabel(a)+" dari antrean dan berkas?"))return;
         const x=await asterApiFull("/api/android/queue?hapusFile=1&name="+encodeURIComponent(a.nama),{method:"DELETE"});
         toast(x.ok?"Dihapus dari antrean":"Gagal menghapus");refresh()};
-      row.appendChild(run);row.appendChild(del);queue.appendChild(row)});
+      row.appendChild(runDu);row.appendChild(run);row.appendChild(del);queue.appendChild(row)});
   }
   btnStart.onclick=async()=>{btnStart.disabled=true;btnStart.textContent="Memanggil Tinydroid…";
     const x=await asterApiFull("/api/android/tinydroid/start",{method:"POST",timeout:30000,body:{}});
@@ -3748,7 +4131,7 @@ function appContextMenu(id,x,y){
   const s=state[id];
   showCtx(x,y,[
     {label:"Buka "+apps[id].name,icon:"open",fn:()=>openApp(id)},
-    {label:"Buka sebagai PiP",icon:"pip",fn:()=>{openApp(id);if(!state[id].pip)act(id,"pip")}},
+    {label:"Buka sebagai PiP",icon:"pip",fn:()=>openAsPip(id)},
     {label:"Snap kiri",icon:"snap",fn:()=>{openApp(id);snapTo(id,"left")}},
     {label:"Snap kanan",icon:"snap",fn:()=>{openApp(id);snapTo(id,"right")}},
     {sep:true},
@@ -3820,9 +4203,10 @@ syncZramUI();
 let searchTimer=null;
 $("#search").addEventListener("input",e=>{
   const q=e.target.value.trim().toLowerCase();
-  document.querySelectorAll("#launcherApps .app,#webappGrid .app").forEach(b=>{
+  document.querySelectorAll("#launcherApps .app,#webappGrid .app,#installedGrid .app").forEach(b=>{
     const a=apps[b.dataset.appid];
-    b.style.display=a&&a.name.toLowerCase().includes(q)?"":"none"});
+    const hay=a?(a.name+" "+((a.installed&&a.installed.packageId)||"")).toLowerCase():"";
+    b.style.display=a&&hay.includes(q)?"":"none"});
   const box=$("#searchResults");
   clearTimeout(searchTimer);
   if(q.length<2){box.innerHTML="";return}
@@ -3835,7 +4219,7 @@ $("#search").addEventListener("input",e=>{
     r.data.berkas.forEach(i=>add(i.nama,"berkas · "+i.path,()=>{openApp("files")}));
     r.data.paket.forEach(x=>add(x.nama,"paket Alpine terpasang "+x.versi+" · jalankan",
       ()=>runInTerminal(x.nama+" --help 2>&1 | head -20 || "+x.nama)));
-    r.data.apk.forEach(a=>add(a.nama,"APK antre · "+(a.sumber||""),()=>openApp("android")));
+    r.data.apk.forEach(a=>add(appLabel(a),"APK antre · "+(a.packageId?a.packageId+" · ":"")+(a.sumber||""),()=>openApp("android")));
     if(!box.children.length)box.innerHTML='<p style="color:var(--muted);margin-bottom:10px">Tidak ada berkas/paket/APK cocok.</p>';
   },350);
 });
@@ -4004,12 +4388,13 @@ function openRecents(){
     card.setAttribute("role","button");card.tabIndex=0;
     card.innerHTML=`<button class="rclose" aria-label="Tutup jendela ${esc(apps[id].name)}">✕</button>
       <span class="glyph">${apps[id].glyph}</span><b>${esc(apps[id].name)}</b>
-      <small>${s.el.style.display==="none"?"jalan di background":s.pip?"PiP melayang":"terbuka"} · Workspace ${s.desk}</small>`;
+      <small>${s.minimized?"jalan di background":s.pip?"PiP melayang":"terbuka"} · Workspace ${s.desk}</small>`;
     card.querySelector(".rclose").onclick=e=>{e.stopPropagation();
       act(id,"close");openRecents()};
     card.onclick=()=>{$("#recents").classList.remove("open");
-      if(s.desk!==curDesk){curDesk=s.desk;
-        for(const k in state)state[k].el.style.display=state[k].desk===curDesk?"flex":"none";
+      if(s.desk!==curDesk&&!s.pip){curDesk=s.desk;
+        for(const k in state)state[k].el.style.display=
+          (!state[k].minimized&&(state[k].desk===curDesk||state[k].pip))?"flex":"none";
         renderDesks()}
       show(id)};
     let sy=null;
@@ -4038,8 +4423,9 @@ function navHome(){
   closeCtx();closePanels();
   $("#launcher").classList.remove("open");
   $("#recents").classList.remove("open");
-  for(const id in state)state[id].el.style.display="none";
-  renderTasks();toast("Desktop — aplikasi tetap jalan di background");
+  for(const id in state)if(!state[id].pip){
+    state[id].minimized=true;state[id].el.style.display="none"}
+  renderTasks();toast("Desktop — aplikasi tetap jalan di background, PiP tetap melayang");
 }
 $("#navBack").onclick=navBack;
 $("#navHome").onclick=navHome;
@@ -4205,12 +4591,12 @@ function dockCtx(id,x,y){
   showCtx(x,y,[
     {label:"Buka "+apps[id].name,icon:"open",fn:()=>openApp(id)},
     {label:s&&s.pip?"Keluar PiP":"Buka sebagai PiP",icon:"pip",
-     fn:()=>{openApp(id);if(!state[id].pip)act(id,"pip")}},
+     fn:()=>{if(s&&s.pip)act(id,"pip");else openAsPip(id)}},
     {sep:true},
     {label:pins.includes(id)?"Lepas dari dock":"Sematkan ke dock",icon:"snap",
      fn:()=>dockTogglePin(id)},
     {label:"Ke background",icon:"min",disabled:!s,fn:()=>act(id,"min")},
-    {label:"Tutup jendela",icon:"close",disabled:!s,fn:()=>act(id,"close")},
+    {label:"Tutup aplikasi",icon:"close",disabled:!s,fn:()=>act(id,"close")},
   ],apps[id].name);
 }
 /* renderTasks diganti versi dock: sematan + aplikasi berjalan */
@@ -4229,14 +4615,21 @@ renderTasks=function(){
     const b=document.createElement("button");
     b.className="dockitem"+(s?" running":"")+
       (id===focused&&s&&s.el.style.display!=="none"?" active":"");
-    b.setAttribute("aria-label",apps[id].name+(s?" (berjalan)":""));
-    b.innerHTML=`<span class="docktip">${esc(apps[id].name)}${s&&s.pip?" · PiP":""}</span>
+    b.dataset.appid=id;
+    const pkg=apps[id].installed&&apps[id].installed.packageId;
+    b.setAttribute("aria-label",apps[id].name+(pkg?" ("+pkg+")":"")+(s?" (berjalan)":""));
+    b.innerHTML=`<span class="docktip">${esc(apps[id].name)}${s&&s.pip?" · PiP":""}${pkg?`<small>${esc(pkg)}</small>`:""}</span>
       <span class="dockico">${apps[id].glyph}</span><span class="dockdot"></span>`;
     b.onclick=()=>{
-      if(!state[id]){openApp(id);return}
+      if(!state[id]){
+        /* ikon terinstall Android/web membuka jendela aslinya, bukan detail */
+        if(apps[id].installed&&window.__asterOpenInstalled)
+          window.__asterOpenInstalled(apps[id].installed);
+        else openApp(id);
+        return}
       const st=state[id];
-      if(st.el.style.display==="none")show(id);
-      else if(focused===id){st.el.style.display="none";renderTasks()}
+      if(st.minimized||st.el.style.display==="none")show(id);
+      else if(focused===id&&!st.pip)act(id,"min");
       else focus(id);
     };
     bindCtx(b,(x,y)=>dockCtx(id,x,y));
@@ -4292,7 +4685,7 @@ function appMenus(id){
       {label:"Snap kanan",fn:()=>snapTo(id,"right")},
       {sep:true},
       {label:"Ke background",fn:()=>act(id,"min")},
-      {label:"Tutup jendela",fn:()=>act(id,"close")},
+      {label:"Tutup aplikasi",fn:()=>act(id,"close")},
     ]:[{label:"Belum ada jendela aktif",fn:()=>{}}]},
     {label:"Bantuan",items:[
       {label:"Tentang AsterOS",fn:()=>openSettingsCat("about")},
@@ -4344,7 +4737,7 @@ $("#mbApp").onclick=e=>{e.stopPropagation();closeMbDrop();
     {label:"Sematkan / lepas dari dock",fn:()=>dockTogglePin(id)},
     {sep:true},
     {label:"Ke background",fn:()=>act(id,"min")},
-    {label:"Tutup jendela",fn:()=>act(id,"close")},
+    {label:"Tutup aplikasi",fn:()=>act(id,"close")},
   ]:[
     {label:"Buka launcher",hint:"Ctrl+K",fn:()=>{
       $("#launcher").classList.add("open");$("#search").focus()}},
@@ -4429,13 +4822,13 @@ renderTasks();
    Alt-Tab, PiP+, Game Mode, Browser Host/Chromium ===== */
 (function(){
 "use strict";
-const motionOK=()=>!document.body.classList.contains("reduce-motion")&&
-  !matchMedia("(prefers-reduced-motion: reduce)").matches;
+const motionOK=()=>motionAllowed();
 function dockCenter(id){
   const items=[...document.querySelectorAll("#tasks .dockitem")];
   const pins=(typeof dockPins==="function")?dockPins():[];
   let idx=pins.indexOf(id);
-  const el=items[idx>=0?idx:items.length-1];
+  const el=document.querySelector('#tasks .dockitem[data-appid="'+id+'"]')||
+    items[idx>=0?idx:items.length-1];
   if(!el)return{x:innerWidth/2,y:innerHeight-40};
   const r=el.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2};
 }
@@ -4463,23 +4856,30 @@ function animateToDock(el,id,done){
 }
 const _openApp=openApp,_show=show,_act=act,_toast=toast;
 openApp=function(id){
-  const existed=!!state[id]&&state[id].el.style.display!=="none";
+  const existed=!!state[id]&&!state[id].minimized&&
+    state[id].el.style.display!=="none";
   _openApp(id);
-  if(state[id]&&!existed&&!window.__asterSkipDockAnim)animateFromDock(state[id].el,id);
+  if(state[id]&&!existed&&!state[id].pip&&!window.__asterSkipDockAnim)
+    animateFromDock(state[id].el,id);
   checkRotate();
 };
 show=function(id){
-  const wasHidden=state[id]&&state[id].el.style.display==="none";
+  const wasHidden=state[id]&&(state[id].minimized||
+    state[id].el.style.display==="none");
   _show(id);
-  if(wasHidden&&!window.__asterSkipDockAnim)animateFromDock(state[id].el,id);
+  if(wasHidden&&state[id]&&!state[id].pip&&!window.__asterSkipDockAnim)
+    animateFromDock(state[id].el,id);
 };
 act=function(id,what){
-  const s=state[id];if(!s)return _act(id,what);
-  if((what==="min"||what==="close")&&s.el.style.display!=="none"&&motionOK()&&!window.__asterSkipDockAnim){
-    animateToDock(s.el,id,()=>_act(id,what));return;
+  const rid=(typeof resolveWinId==="function")?resolveWinId(id):id;
+  const s=rid?state[rid]:null;
+  if(!s)return _act(id,what);
+  if((what==="min"||what==="close")&&!s.minimized&&
+     s.el.style.display!=="none"&&motionOK()&&!window.__asterSkipDockAnim){
+    animateToDock(s.el,rid,()=>_act(rid,what));return;
   }
-  _act(id,what);
-  if(what==="pip")enhancePip(id);
+  _act(rid,what);
+  if(what==="pip")enhancePip(rid);
 };
 /* ---- PiP+: kontrol media, documentPiP, bantuan ---- */
 function enhancePip(id){
@@ -4490,7 +4890,7 @@ function enhancePip(id){
   const media=s.el.querySelector("video,audio");
   bar.innerHTML=`<button data-p="play">${media&&!media.paused?"Jeda":"Putar"}</button>
     <button data-p="doc">PiP sistem</button><button data-p="out">Keluar PiP</button>
-    <small>Seret judul untuk pindah · sudut kanan-bawah untuk ukuran</small>`;
+    <small>Seret judul · sudut kanan-bawah: ukuran</small>`;
   s.el.appendChild(bar);
   bar.querySelector('[data-p="out"]').onclick=()=>act(id,"pip");
   bar.querySelector('[data-p="play"]').onclick=e=>{
@@ -4761,7 +5161,8 @@ addEventListener("orientationchange",()=>setTimeout(checkRotate,250));
 function switchDesk(n){
   curDesk=n;
   for(const id in state)
-    state[id].el.style.display=(state[id].desk===n||state[id].pip)?"flex":"none";
+    state[id].el.style.display=
+      (!state[id].minimized&&(state[id].desk===n||state[id].pip))?"flex":"none";
   renderDesks();renderTasks();
 }
 renderDesks=function(){
@@ -4801,7 +5202,7 @@ function openMission(){
     const s=state[id],card=document.createElement("div");
     card.className="mcard";card.draggable=true;card.tabIndex=0;
     card.innerHTML=`<span class="glyph">${apps[id].glyph}</span><b>${esc(apps[id].name)}</b>
-      <small>${s.el.style.display==="none"?"background":s.pip?"PiP melayang":"terbuka"} · Workspace ${s.desk}</small>
+      <small>${s.minimized?"background":s.pip?"PiP melayang":"terbuka"} · Workspace ${s.desk}</small>
       <div class="mrow">${[1,2,3,4].filter(n=>n!==s.desk).map(n=>
         `<button data-ws="${n}">→ WS ${n}</button>`).join("")}
         <button data-pip="1">${s.pip?"Keluar PiP":"PiP"}</button></div>`;
@@ -4818,8 +5219,8 @@ function openMission(){
       switchDesk(curDesk);openMission()});
     card.querySelector("[data-pip]").onclick=()=>{
       mission.classList.remove("open");
-      if(s.desk!==curDesk)switchDesk(s.desk);
-      show(id);act(id,"pip")};
+      if(s.pip){show(id);act(id,"pip")}
+      else openAsPip(id)};
     grid.appendChild(card);
   });
   mission.classList.add("open");
@@ -5240,7 +5641,7 @@ window.__asterExtra={openMission,setGame,hostEngine,checkRotate,
    fallback jujur bila backend/endpoint belum ada. */
 (function(){
 "use strict";
-const motionOK2=()=>!document.body.classList.contains("reduce-motion")&&
+const motionOK2=()=>motionAllowed()&&
   !matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* ---------- 3. Profil device: potato / lite / normal / max ---------- */
@@ -5411,15 +5812,11 @@ function withVT(fn){
   }catch(e){vtBusy=false;window.__asterSkipDockAnim=false;fn();return false}
 }
 const _openApp2=openApp,_show2=show,_act2=act;
-openApp=function(id){
-  const visible=state[id]&&state[id].el.style.display!=="none";
-  if(visible||!apps[id]){_openApp2(id);touchWin(id);return}
-  withVT(()=>_openApp2(id));touchWin(id);
-};
-show=function(id){withVT(()=>_show2(id));touchWin(id);restoreFrames(id)};
+openApp=function(id){_openApp2(id);touchWin(id)};
+show=function(id){_show2(id);touchWin(id);restoreFrames(id)};
 act=function(id,what){
-  if(what==="min"||what==="close"){withVT(()=>_act2(id,what));touchWin(id,true);return}
-  _act2(id,what);touchWin(id);
+  _act2(id,what);
+  touchWin(id,what==="min"||what==="close");
 };
 /* ganti workspace: tombol #desks + kartu workspace Mission Control.
    Klik asli dicegat sekali lalu dijalankan di dalam transisi. */
@@ -5536,6 +5933,7 @@ function registerWebApp(entry){
     body:()=>webappBody(entry),webapp:entry};
   return id;
 }
+window.__asterRegisterWebApp=registerWebApp;
 function renderWebApps(){
   const grid=$("#webappGrid"),note=$("#webappNote");
   if(note)note.textContent=webappsSource==="backend"
@@ -5552,6 +5950,7 @@ function renderWebApps(){
       const pins=dockPins();
       showCtx(x,y,[
         {label:"Buka "+apps[id].name,icon:"open",fn:()=>openApp(id)},
+        {label:"Buka sebagai PiP",icon:"pip",fn:()=>openAsPip(id)},
         {label:pins.includes(id)?"Lepas dari dock":"Sematkan ke dock",icon:"snap",
          fn:()=>dockTogglePin(id)},
         {sep:true},
@@ -5609,6 +6008,7 @@ async function installWebApp(rawUrl){
     toast("Backend /api/webapps belum ada — web app tersimpan lokal di browser ini: "+host);
   }
   openApp(waId(entry));
+  highlightInstalled(waId(entry));
   return entry;
 }
 window.__asterInstallWebApp=installWebApp;
@@ -6193,7 +6593,7 @@ if(/native-mock-test/.test(location.hash)){
           td.terdeteksi?"terdeteksi, tidak jalan"+(td.percobaanTerakhir&&!td.percobaanTerakhir.ok?" · start terakhir ditolak: "+esc(String(td.percobaanTerakhir.alasan||"").slice(0,180)):"")
           :"biner tidak terdeteksi")+
         (ant.length?ant.map(a=>rtRow(
-          `${esc(a.packageId||a.nama)} <small>${esc(a.versi||"")}</small>`,
+          `${esc(appLabel(a))} <small>${a.packageId?esc(a.packageId)+" · ":""}${esc(a.versi||"")}</small>`,
           esc(String(a.status||"antre").slice(0,160)))).join("")
           :rtRow("APK antrean","belum ada"))+
         guestHtml;
@@ -6363,8 +6763,8 @@ if(/native-mock-test/.test(location.hash)){
       </div>
       <p class="setgroup">APK antrean / terpasang</p>
       <div class="setcard">${(A.antrean||[]).length?A.antrean.map(a=>field(
-        esc(a.packageId||a.nama),
-        `${esc(a.sumber||"")}${a.versi?" · v"+esc(a.versi):""} · ${esc(String(a.status||"antre").slice(0,200))}`,
+        esc(appLabel(a)),
+        `${a.packageId?esc(a.packageId)+" · ":""}${esc(a.sumber||"")}${a.versi?" · v"+esc(a.versi):""} · ${esc(String(a.status||"antre").slice(0,200))}`,
         `<span class="val">${a.ukuran?fmtSize(a.ukuran):""}</span>`)).join("")
         :field("Belum ada APK","Unduh dari F-Droid/Aurora atau sideload","")}</div>
       ${(td.log||[]).length?`<p class="setgroup">Log Tinydroid terakhir</p><pre class="out">${esc(td.log.join("\n"))}</pre>`:""}`;
@@ -6480,11 +6880,11 @@ function dlJobHtml(j){
   if(kind==="dijeda"||kind==="gagal"||kind==="dibatalkan")
     actions=`<button data-dl-resume="${esc(j.id)}">Lanjutkan</button>`;
   return `<div class="dljob" data-job="${esc(j.id)}">
-    <div class="dlhead"><div class="dlname">${esc(j.nama||j.packageId||j.id)}
+    <div class="dlhead"><div class="dlname">${esc(appLabel(j))}
       <small>${esc(JENIS_LABEL[j.jenis]||j.jenis||"Unduhan")}${j.packageId?" · "+esc(j.packageId):""}</small></div>
       <span class="dlstatus ${kind==="aktif"?"aktif":kind}">${label}</span></div>
     <div class="dlbar ${kind}${indet?" indet":""}" role="progressbar" aria-valuemin="0" aria-valuemax="100"
-      ${pct!=null?`aria-valuenow="${Math.round(pct)}"`:""} aria-label="Progres ${esc(j.nama||"unduhan")}">
+      ${pct!=null?`aria-valuenow="${Math.round(pct)}"`:""} aria-label="Progres ${esc(appLabel(j))}">
       <i style="width:${pct==null?0:pct}%"></i></div>
     <div class="dlmeta">${meta.map(m=>"<span>"+m+"</span>").join("")}</div>
     ${j.error?`<div class="dlerr">${esc(j.error)}</div>`:""}
@@ -6563,10 +6963,15 @@ async function dlPollNow(){
       dlJobs.forEach(j=>{
         const kind=dlStatusKind(j),prev=dlPrevStatus.get(j.id);
         if(prev&&prev!==kind&&(kind==="selesai"||kind==="gagal")){
-          toast(kind==="selesai"?(j.nama||"Unduhan")+" selesai diunduh"
-            :"Unduhan gagal: "+(j.nama||"")+(j.error?" — "+j.error:""));
+          toast(kind==="selesai"?appLabel(j)+" selesai diunduh — masuk launcher"
+            :"Unduhan gagal: "+appLabel(j)+(j.error?" — "+j.error:""));
           document.dispatchEvent(new CustomEvent("aster-download-"+kind,{detail:{job:j}}));
-          if(kind==="selesai")loadInstalled();
+          if(kind==="selesai")loadInstalled().then(list=>{
+            const hit=(list||[]).find(a=>
+              (j.packageId&&a.packageId===j.packageId)||
+              appLabel(a)===appLabel(j));
+            if(hit)highlightInstalled(instRegId(hit));
+          });
         }
         dlPrevStatus.set(j.id,kind);
       });
@@ -6647,16 +7052,16 @@ async function openInstalled(a){
   if(a.jenis==="android"){
     openApp("android");
     const nama=a.berkas?String(a.berkas).split("/").pop():a.nama;
-    toast("Menjalankan "+a.nama+" di Android (Tinydroid)…");
+    toast("Menjalankan "+appLabel(a)+" di Android (Tinydroid)…");
     const r=await asterApiFull("/api/android/run",{method:"POST",timeout:60000,
       body:{nama,packageId:a.packageId||undefined}});
-    toast(r.ok?a.nama+" jalan di Tinydroid":"Tinydroid menolak "+a.nama+": "+(r.error||"lihat jendela Android"));
+    toast(r.ok?appLabel(a)+" jalan di Tinydroid":"Tinydroid menolak "+appLabel(a)+": "+(r.error||"lihat jendela Android"));
   }else if(a.jenis==="web"||a.jenis==="artcraft"){
     if(a.jenis==="artcraft"&&apps.artcraft){openApp("artcraft");return}
     const url=a.url||"";
-    if(url&&typeof registerWebApp==="function"){
-      const entry={id:"installed-"+(a.id||a.nama),nama:a.nama,url,ikon:a.ikon||"",warna:""};
-      openApp(registerWebApp(entry));
+    if(url&&window.__asterRegisterWebApp){
+      const entry={id:"installed-"+(a.id||a.nama),nama:appLabel(a),url,ikon:a.ikon||"",warna:""};
+      openApp(window.__asterRegisterWebApp(entry));
     }else openApp("browser");
   }else if(a.jenis==="linux"){
     const cmd=String(a.packageId||a.nama||"").replace(/[^a-zA-Z0-9._+-]/g,"");
@@ -6664,10 +7069,10 @@ async function openInstalled(a){
   }else openApp(instRegId(a));
 }
 async function deleteInstalled(a){
-  if(!confirm("Hapus "+a.nama+" dari aplikasi terinstall?"))return false;
+  if(!confirm("Hapus "+appLabel(a)+" dari aplikasi terinstall?"))return false;
   const r=await asterApiFull("/api/apps/installed?id="+encodeURIComponent(a.id),
     {method:"DELETE",timeout:20000});
-  if(!r.ok){toast("Gagal menghapus "+a.nama+": "+r.error);return false}
+  if(!r.ok){toast("Gagal menghapus "+appLabel(a)+": "+r.error);return false}
   const rid=instRegId(a);
   if(state[rid]){state[rid].el.remove();delete state[rid]}
   if(Array.isArray(asterPrefs.dockPins)&&asterPrefs.dockPins.includes(rid)){
@@ -6675,19 +7080,19 @@ async function deleteInstalled(a){
     saveState("settings",{...asterPrefs});
   }
   delete apps[rid];
-  toast(a.nama+" dihapus");
+  toast(appLabel(a)+" dihapus");
   loadInstalled();renderTasks();
   return true;
 }
 function registerInstalled(a){
   const rid=instRegId(a);
-  apps[rid]={name:a.nama||a.packageId||"Aplikasi",glyph:instGlyph(a),w:520,h:460,
+  apps[rid]={name:appLabel(a),glyph:instGlyph(a),w:520,h:460,
     installed:a,
     body:()=>{
       const d=document.createElement("div");d.className="body";
       d.innerHTML=`<div class="fddetail"><div class="fdhead">
         <span class="fdico big fallback" style="display:grid;place-items:center">${instGlyph(a)}</span>
-        <div><h4>${esc(a.nama||"")}</h4>
+        <div><h4>${esc(appLabel(a))}</h4>
         <p class="fdpkg">${esc(a.packageId||"")}</p>
         <p style="color:var(--muted);font-size:13px">${esc(a.jenis||"")}${a.versi?" · v"+esc(a.versi):""}${a.ukuran?" · "+fmtSize(a.ukuran):""}${a.sumber?" · "+esc(a.sumber):""}${a.status?" · "+esc(a.status):""}</p></div></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">
@@ -6713,17 +7118,20 @@ function renderInstalledLauncher(){
     const rid=registerInstalled(a);
     const b=document.createElement("button");
     b.className="app";b.dataset.appid=rid;b.dataset.installed="1";
-    b.innerHTML=`<span class="glyph">${instGlyph(a)}</span><span>${esc(a.nama||a.packageId||"")}</span><small>${esc(a.jenis||"")}</small>`;
+    b.title=appLabel(a)+(a.packageId?" ("+a.packageId+")":"");
+    b.innerHTML=`<span class="glyph">${instGlyph(a)}</span><span>${esc(appLabel(a))}</span><small>${esc(a.packageId||a.jenis||"")}</small>`;
     b.onclick=()=>openInstalled(a);
     bindCtx(b,(x,y)=>{
       const pins=dockPins();
       showCtx(x,y,[
-        {label:"Buka "+(a.nama||""),icon:"open",fn:()=>openInstalled(a)},
+        {label:"Buka "+appLabel(a),icon:"open",fn:()=>openInstalled(a)},
+        {label:"Buka sebagai PiP",icon:"pip",
+         fn:()=>openAsPip(rid,()=>openInstalled(a))},
         {label:pins.includes(rid)?"Lepas dari dock":"Sematkan ke dock",icon:"snap",
          fn:()=>dockTogglePin(rid)},
         {sep:true},
         {label:"Hapus aplikasi",icon:"trash",danger:true,fn:()=>deleteInstalled(a)},
-      ],a.nama||"Terinstall");
+      ],appLabel(a));
     });
     grid.appendChild(b);
   });

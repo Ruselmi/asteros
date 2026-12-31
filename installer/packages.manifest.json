@@ -37,14 +37,14 @@
     },
     {
       "id": "tinydroid",
-      "nama": "Android (Tinydroid)",
-      "deskripsi": "Runtime APK API 30. Lisensi PolyForm Noncommercial.",
+      "nama": "Android (Tinydroid 0.11.1)",
+      "deskripsi": "Runtime APK Android API 30 — Tinydroid 0.11.1 berlisensi Apache 2.0 (LICENSE.txt + NOTICE.txt di dalam paket), biner Windows x86_64 + Linux x86_64 dalam satu paket. Versi Tinydroid yang lebih baru (0.11.4+) berlisensi PolyForm Noncommercial, jadi tidak dibundel.",
       "wajib": false,
       "bawaan": false,
-      "berkas": "asteros-tinydroid-v0.1.0.tar.gz",
-      "ukuran": 49985865,
-      "sha256": "8115a47dc32d0930e31b8aa9a2e17bbf7b4cd187d5fcfdc9a190351802169bc5",
-      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.0/asteros-tinydroid-v0.1.0.tar.gz"
+      "berkas": "asteros-tinydroid-v0.1.2.tar.gz",
+      "ukuran": 58188785,
+      "sha256": "0eb237ddf7e6e5222f4a1c31b915587db39040ecea744da6563b55ac5efe4280",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.2/asteros-tinydroid-v0.1.2.tar.gz"
     },
     {
       "id": "browser-chromium",

@@ -32,7 +32,7 @@ Syarat host: `curl` dan `tar` (bawaan Windows 10+ dan semua Linux).
 | inti (wajib) | 692,6 KB | shell + backend Rust + sidecar Node |
 | linux-minimal | 40,3 MB | unkernel + Alpine/Buildroot + container |
 | dev | 37,3 MB | Node.js, npm, Python, git, curl, nano (cache apk) |
-| tinydroid | 50,0 MB | runtime APK Android API 30 |
+| tinydroid | 58,2 MB (v0.1.2) | runtime APK Android API 30 — Tinydroid 0.11.1 Apache 2.0, biner Windows + Linux x86_64 |
 | browser-chromium | 120,0 MB | chrome-headless-shell |
 | browser-servo | 49,9 MB | mesin Servo |
 | media | 253 B | resep ffmpeg/ImageMagick/sqlite/jq/ripgrep/htop |
@@ -43,8 +43,11 @@ Catatan jujur:
   `apk` dari mirror Alpine saat guest boot pertama.
 - Paket **media** hanya resep: guest mengunduh dari mirror Alpine saat
   pertama dipakai, jadi unduhan installer tetap kecil.
-- **Tinydroid** berlisensi PolyForm Noncommercial — untuk rilis pribadi;
-  periksa lisensi sebelum repo/rilis dibuat publik.
+- **Tinydroid** yang dibundel adalah 0.11.1 berlisensi Apache 2.0
+  (`LICENSE.txt` + `NOTICE.txt` wajib ada di dalam paket, dan memang
+  disertakan). Tinydroid 0.11.4+ berlisensi PolyForm Noncommercial,
+  jadi tidak dibundel; asal-usul, hash, dan perbaikan yang hilang ada
+  di `tinydroid-bundle/README.md`.
 - Manifest `packages.manifest.json` tertanam di stub; `--manifest FILE`
   dan `--base-url URL` bisa menimpanya (mirror/uji lokal).
 

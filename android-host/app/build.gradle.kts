@@ -11,11 +11,16 @@ android {
         applicationId = "com.asteros.host"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
     }
     buildTypes {
         release { isMinifyEnabled = false }
+    }
+    androidResources {
+        // Payload all-in-one sudah terkompresi (tar.gz/tar.zst di dalam
+        // zip store); jangan kompres ulang di APK.
+        noCompress += "zip"
     }
     packaging {
         jniLibs {

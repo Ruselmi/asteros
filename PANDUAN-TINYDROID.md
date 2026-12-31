@@ -1,8 +1,8 @@
 # Panduan Tinydroid di AsterOS — bukti APK pertama jalan (laptop Rayhan)
 
 Tinydroid = lapisan kompatibilitas Android 11 (API 30), bukan emulator:
-satu proses, ±6–50 MB RAM, tanpa virtualisasi BIOS. Lisensi PolyForm
-Noncommercial (gratis personal; bisnis perlu lisensi berbayar).
+satu proses, ±6–50 MB RAM, tanpa virtualisasi BIOS. Bundel AsterOS memakai Tinydroid 0.11.1 berlisensi Apache 2.0
+(0.11.4+ PolyForm Noncommercial, tidak dibundel; tidak ada 0.11.2/0.11.3).
 Satu device per komputer adalah cek anti-abuse bawaan — jangan diakali.
 
 Di VM RHM Bot, Tinydroid **menolak start** karena `/dev/full` container
@@ -11,7 +11,7 @@ bukan milik host. Itu sebabnya bukti APK jalan harus dari laptopmu
 
 ## Jalur 1 — bukti tercepat (tanpa AsterOS, ±5 menit)
 
-1. Unduh ZIP Windows dari https://github.com/zhinea/tinydroid/releases
+1. Unduh ZIP Windows v0.11.1 dari https://github.com/zhinea/tinydroid/releases/tag/v0.11.1
    (Windows 10 1803+ 64-bit). Program tidak ditandatangani; Windows/
    Defender mungkin memperingatkan — itu dikenal, cek hash di halaman rilis.
 2. Ekstrak, jalankan `tinydroid-v<versi>.exe`.
@@ -31,6 +31,8 @@ tinydroid --serve 18080 --net --adb 5555 --sim id --locale id-ID \
 ```
 
 Endpoint: `GET /api/android/tinydroid/status`,
+`POST /api/android/tinydroid/install` (unduh paket bundel
+asteros-tinydroid-v0.1.2.tar.gz, progress di `GET /api/downloads`),
 `POST /api/android/tinydroid/start|stop`, `POST /api/android/run {nama}`.
 Di shell: jendela **Android · Tinydroid** menampilkan status asli
 (terdeteksi/versi/berjalan/alasan penolakan) dan tombol
@@ -44,7 +46,7 @@ Di laptop Windows:
    (PowerShell):
 
    ```powershell
-   $env:ASTER_TINYDROID = "C:\tinydroid\tinydroid-v0.11.5.exe"
+   $env:ASTER_TINYDROID = "C:\tinydroid\tinydroid-v0.11.1.exe"
    cd asteros
    node backend\server.mjs
    ```
@@ -82,8 +84,8 @@ jembatannya tinggal disesuaikan.
   (harus dipasang sebagai APK, dan Play Integrity tetap tidak lolos).
 - Kamera, Bluetooth, library 32-bit: belum ada. WebView butuh
   Chrome/Chromium di komputer. Game 3D berat butuh GPU (`--gl gpu`).
-- Statistik pemakaian terkirim sekali sehari kecuali `--no-stats`
-  (backend belum memasang flag ini; tambahkan bila mau).
+- `--no-stats` tidak ada di 0.11.1 (biner menolaknya; flag itu baru di versi
+  lebih baru), jadi backend tidak memasangnya.
 
 ## Checklist hasil bukti pertama (kirim ke RHM Bot)
 - [ ] Jalur yang dipakai (1 langsung / 2 lewat AsterOS) + versi Tinydroid

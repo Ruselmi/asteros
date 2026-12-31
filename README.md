@@ -4,53 +4,25 @@ WebOS ringan: shell web satu file + backend Rust (RAM idle ±3 MB) + Linux
 minimal (unkernel/Alpine, boot <1 detik) + Android via Tinydroid (API 30) +
 office ArtCraft (WordCraft/GridCraft/DeckCraft WASM, pengganti LibreOffice).
 
-## Unduh
+## Unduh — v0.1.2 SATU installer all-in-one per format
 
-### Windows — pilih SATU dari dua file ini
+Satu installer berisi semua: shell + backend Rust tertanam + payload
+terkompresi `asteros-payload.zip` (±305 MB: Linux minimal, Tinydroid
+0.11.1 Apache-2.0, alpine-android ramping Droiduin 0.4.8 Apache-2.0
+API 35, office ArtCraft) yang diekstrak saat install/first-run.
+Tidak perlu unduh paket terpisah lagi.
 
-| File | Untuk siapa |
+| Format | File |
 |---|---|
-| **`AsterOS-Portable.exe`** | Satu file, klik langsung jalan, tanpa pasang. Backend + shell sudah tertanam di dalamnya dan jalan otomatis. Data tersimpan di folder `AsterOS-data` di samping EXE — cocok di USB/folder mana pun. |
-| **`AsterOS-Setup.exe`** | Installer biasa (non-portable). Memasang AsterOS ke `%LOCALAPPDATA%\Programs\AsterOS` (tanpa admin), membuat shortcut Start Menu + Desktop, dan ada uninstaller di Pengaturan Windows. Data di `%LOCALAPPDATA%\AsterOS`, tidak dihapus saat uninstall. |
+| Windows | **`AsterOS-Setup.exe`** — pasang per-pengguna tanpa admin, payload diekstrak saat install |
+| Android | **`AsterOS.apk`** — backend arm64 + payload diekstrak first-run (debug-signed, untuk uji) |
+| Linux Debian/Ubuntu | **`asteros_0.1.2_amd64.deb`** |
+| Linux universal | **`AsterOS-x86_64.AppImage`** |
 
-Keduanya aplikasi AsterOS yang sama — bedanya hanya cara pasang. Tidak ada
-lagi `asteros-installer.exe` / `asteros-backend.exe` / `asteros-host.exe`
-terpisah untuk Windows. Paket opsional (Linux minimal, Tinydroid, office
-ArtCraft, Chromium/Servo, dev) tetap diunduh dari GitHub Releases saat
-dipilih, jadi EXE awal tetap kecil.
-
-Sejak host 0.1.1 backend dijalankan dengan verifikasi kesehatan
-(`/api/health`, identitas `asteros-backend`): bila port 8787 diduduki
-aplikasi lain, AsterOS memakai port bebas berikutnya (8788–8796)
-secara otomatis; backend yang mati di tengah jalan di-restart
-otomatis; catatan kegagalan ada di `backend.log` di folder data
-(`AsterOS-data\backend.log` untuk portable,
-`%LOCALAPPDATA%\AsterOS\backend.log` untuk versi terpasang). Bila
-backend tetap gagal, AsterOS menampilkan halaman error dengan tombol
-**Coba lagi** dan lokasi log — bukan halaman kosong.
-
-### Android & Linux
-
-- `asteros-host-debug.apk` — host Android (debug-signed, untuk uji).
-  Sejak 0.1.1 APK membawa backend Rust asli (arm64) + shell tertanam:
-  backend jalan otomatis di HP, tidak perlu server di laptop. Bila
-  suatu build gagal membawa binary backend, APK menampilkan banner
-  "backend tidak tersedia" dan fitur backend tidak jalan (workflow
-  memberi peringatan). Log backend ada di folder data aplikasi
-  (`backend.log`).
-- `asteros-backend-linux-x86_64`, `asteros-installer-linux-x86_64` — Linux.
-
-### Paket terkompresi (opsional, centang yang dibutuhkan saja)
-
-| Paket | Isi |
-|---|---|
-| `asteros-inti` | Shell + backend Rust + sidecar Node (wajib untuk jalur installer stub Linux) |
-| `asteros-linux-minimal` | unkernel + Alpine/Buildroot + container |
-| `asteros-dev` | Node.js, npm, Python, git, curl, nano (cache apk) |
-| `asteros-tinydroid` | Runtime APK Android API 30 (PolyForm Noncommercial) |
-| `asteros-artcraft-office` | Word/Grid/DeckCraft WASM (alpha, MIT/Apache) |
-| `asteros-browser-chromium` / `-servo` | Mesin browser cadangan |
-| `asteros-media` | Resep ffmpeg/ImageMagick/sqlite/jq/ripgrep/htop |
+Batas jujur v0.1.2: Aurora Store login anonymous di alpine-android
+gagal SSL (CapCut belum tercapai), game 3D crash tanpa OpenGL ES
+(renderer CPU), browser di dalam Android butuh komponen WebView
+Droiduin terpisah. Paket Chromium/Servo/dev tetap unduhan opsional.
 
 ## Jalan
 
@@ -64,7 +36,11 @@ Lihat `installer/INSTALLER.md`, `PANDUAN-TINYDROID.md`,
 
 ## Catatan jujur
 
-- Tinydroid: lisensi PolyForm Noncommercial, API 30 apa adanya.
+- Tinydroid: yang dibundel versi 0.11.1 berlisensi Apache 2.0
+  (`LICENSE.txt` + `NOTICE.txt` ada di dalam paket), API 30 apa adanya.
+  Tinydroid 0.11.4+ berganti lisensi ke PolyForm Noncommercial, jadi
+  perbaikan versi itu tidak ikut; daftarnya ada di
+  `tinydroid-bundle/README.md`.
 - ArtCraft: alpha, butuh WebGPU/WebGL2 di browser host.
 - APK host: debug-signed untuk uji, bukan rilis Play Store.
 - Semua angka Monitor diukur asli; yang tidak ada sumbernya ditampilkan

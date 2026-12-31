@@ -83,8 +83,31 @@ fn pasang(m: &Value, ids: &[&str], dir: &Path, base: Option<&str>, log: &mut dyn
             }
             log(format!("[{id}] checksum cocok"));
         }
-        log(format!("[{id}] ekstrak ke {}", dir.display()));
-        let st = Command::new("tar").arg("-xzf").arg(&tujuan).arg("-C").arg(dir)
+        // Paket Tinydroid (bundel 0.11.1) diekstrak ke data/packages
+        // supaya langsung terdeteksi backend di data/packages/tinydroid;
+        // paket lain ke folder instalasi.
+        let dest = if *id == "tinydroid" {
+            dir.join("data").join("packages")
+        } else {
+            dir.to_path_buf()
+        };
+        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        // Validasi daftar isi dulu: tanpa path absolut/.. (tar sistem
+        // GNU/bsdtar sama-sama mendukung -tf untuk .tar.gz).
+        let daftar = Command::new("tar").arg("-tf").arg(&tujuan)
+            .output().map_err(|e| format!("tar: {e}"))?;
+        if !daftar.status.success() {
+            return Err(format!("[{id}] daftar isi paket gagal dibaca"));
+        }
+        for nama in String::from_utf8_lossy(&daftar.stdout).lines() {
+            let n = nama.trim().replace('\\', "/");
+            if n.starts_with('/') || n.contains(':')
+                || n.split('/').any(|c| c == "..") {
+                return Err(format!("[{id}] entri paket tidak aman ditolak: {nama}"));
+            }
+        }
+        log(format!("[{id}] ekstrak ke {}", dest.display()));
+        let st = Command::new("tar").arg("-xf").arg(&tujuan).arg("-C").arg(&dest)
             .status().map_err(|e| format!("tar: {e}"))?;
         if !st.success() { return Err(format!("[{id}] ekstrak gagal")); }
     }

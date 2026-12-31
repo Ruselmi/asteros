@@ -1,0 +1,210 @@
+name: AsterOS all-in-one (EXE + APK + .deb + AppImage)
+# SATU installer berisi semua per format: shell + backend tertanam +
+# asteros-payload.zip (linux-minimal, Tinydroid 0.11.1 Apache,
+# alpine-android ramping Droiduin, ArtCraft) diekstrak saat
+# install/first-run. Bagian payload diambil dari prerelease
+# payload-v0.1.2 dan checksum-nya diverifikasi terhadap
+# packaging/allinone/payload-manifest.json sebelum dibundel.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unduh bagian payload + bangun payload zip (checksum diverifikasi)
+        shell: bash
+        run: |
+          gh release download payload-v0.1.2 -R "$GITHUB_REPOSITORY" -D payload-parts
+          ls -l payload-parts
+          sh packaging/allinone/build-payload-zip.sh payload-parts asteros-payload.zip
+      - name: Build backend + host (AsterOS.exe)
+        shell: pwsh
+        run: |
+          cd backend-rust; cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd ..
+          $env:ASTER_BACKEND_EXE = (Resolve-Path backend-rust/target/release/asteros-backend.exe).Path
+          cd host-tauri/src-tauri; cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd ../..
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item host-tauri/src-tauri/target/release/asteros-host.exe out/AsterOS.exe
+      - name: Build AsterOS-Setup.exe all-in-one (NSIS)
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis).Source }
+          $src = (Resolve-Path out/AsterOS.exe).Path
+          $payload = (Resolve-Path asteros-payload.zip).Path
+          $icon = (Resolve-Path host-tauri/src-tauri/icons/icon.ico).Path
+          $outFile = Join-Path (Resolve-Path out).Path "AsterOS-Setup.exe"
+          & $makensis "/DSRC_EXE=$src" "/DPAYLOAD_ZIP=$payload" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" "/DVERSION=0.1.2" installer/windows/asteros-allinone.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item out/AsterOS-Setup.exe | Select-Object Name, Length
+          (Get-FileHash out/AsterOS-Setup.exe -Algorithm SHA256).Hash
+      - name: Smoke test setup (pasang diam-diam, payload terekstrak, backend sehat, copot)
+        shell: pwsh
+        run: |
+          $setup = Start-Process -FilePath out/AsterOS-Setup.exe -ArgumentList "/S" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "setup keluar $($setup.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\AsterOS"
+          foreach ($f in @("$dir\AsterOS.exe", "$dir\asteros-payload.zip",
+                           "$dir\payload\payload\asteros-linux-minimal.tar.gz",
+                           "$dir\payload\payload\asteros-tinydroid-0.11.1.tar.gz",
+                           "$dir\payload\payload\asteros-alpine-android-slim.tar.zst",
+                           "$dir\payload\payload\asteros-artcraft-office.tar.gz",
+                           "$dir\payload\payload\licenses\LICENSE-TINYDROID.txt",
+                           "$dir\payload\payload\licenses\LICENSE-DROIDUIN.txt",
+                           "$dir\Uninstall.exe")) {
+            if (-not (Test-Path $f)) { throw "tidak terpasang/terekstrak: $f" }
+            Write-Host "OK $f $((Get-Item $f).Length)"
+          }
+          $p = Start-Process -FilePath "$dir\AsterOS.exe" -PassThru
+          try {
+            $port = & pwsh -NoProfile -File installer/windows/uji-backend.ps1 -TimeoutSec 60 |
+              Select-Object -Last 1
+            if ($LASTEXITCODE -ne 0 -or -not $port) { throw "AsterOS all-in-one: backend tidak sehat" }
+            $health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/health" -UseBasicParsing
+            Write-Host "Health: $($health.Content)"
+            if ($health.Content -notmatch '"versi":\s*"0\.1\.2"') { throw "versi backend bukan 0.1.2" }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Get-Process asteros-backend* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+          }
+          $un = Start-Process -FilePath "$dir\Uninstall.exe" -ArgumentList "/S" -Wait -PassThru
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\AsterOS.exe") { throw "uninstall gagal" }
+          Write-Host "Smoke Windows all-in-one OK"
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-allinone-windows, path: "out/AsterOS-Setup.exe" }
+      - name: Unggah ke release v0.1.2
+        shell: bash
+        run: gh release upload v0.1.2 out/AsterOS-Setup.exe --clobber -R "$GITHUB_REPOSITORY"
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-linux-android }
+      - name: Pasang Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with: { ndk-version: r27c }
+      - name: Unduh payload + tanam ke assets APK
+        run: |
+          gh release download payload-v0.1.2 -R "$GITHUB_REPOSITORY" -D payload-parts
+          sh packaging/allinone/build-payload-zip.sh payload-parts asteros-payload.zip
+          mkdir -p android-host/app/src/main/assets/runtime/shell
+          mkdir -p android-host/app/src/main/assets/runtime/backend
+          mkdir -p android-host/app/src/main/assets/payload
+          cp shell/index.html android-host/app/src/main/assets/runtime/shell/index.html
+          cp backend/server.mjs android-host/app/src/main/assets/runtime/backend/server.mjs
+          cp backend/monitor-live.mjs android-host/app/src/main/assets/runtime/backend/monitor-live.mjs
+          cp asteros-payload.zip android-host/app/src/main/assets/payload/asteros-payload.zip
+          ls -l android-host/app/src/main/assets/payload/
+      - name: Build backend Rust aarch64-linux-android
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -eux
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          cd backend-rust
+          cargo build --release --target aarch64-linux-android
+          mkdir -p ../android-host/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/asteros-backend \
+             ../android-host/app/src/main/jniLibs/arm64-v8a/libasteros-backend.so
+      - name: Build APK all-in-one + verifikasi isi
+        run: |
+          cd android-host && gradle assembleDebug --no-daemon && cd ..
+          mkdir -p out
+          cp android-host/app/build/outputs/apk/debug/app-debug.apk out/AsterOS.apk
+          ls -l out/AsterOS.apk; sha256sum out/AsterOS.apk
+          isi=$(unzip -l out/AsterOS.apk)
+          echo "$isi" | grep -E "payload|shell/index|libasteros" || true
+          echo "$isi" | grep -q "assets/payload/asteros-payload.zip" || { echo "::error::payload tidak terbawa di APK"; exit 1; }
+          echo "$isi" | grep -q "assets/runtime/shell/index.html" || { echo "::error::shell tidak terbawa"; exit 1; }
+          echo "$isi" | grep -q "lib/arm64-v8a/libasteros-backend.so" || { echo "::error::backend .so tidak terbawa"; exit 1; }
+          echo "APK all-in-one OK: payload + shell + backend arm64 terbawa"
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-allinone-android, path: "out/AsterOS.apk" }
+      - name: Unggah ke release v0.1.2
+        run: gh release upload v0.1.2 out/AsterOS.apk --clobber -R "$GITHUB_REPOSITORY"
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unduh payload + siapkan runtime
+        run: |
+          gh release download payload-v0.1.2 -R "$GITHUB_REPOSITORY" -D payload-parts
+          sh packaging/allinone/build-payload-zip.sh payload-parts asteros-payload.zip
+          mkdir -p runtime/shell runtime/backend
+          cp shell/index.html runtime/shell/index.html
+          cp backend/server.mjs backend/monitor-live.mjs runtime/backend/
+      - name: Build backend + .deb + AppImage
+        run: |
+          (cd backend-rust && cargo build --release)
+          cp backend-rust/target/release/asteros-backend asteros-backend
+          curl -fL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          sh packaging/allinone/build-linux-packages.sh linux-pkg
+          ls -l linux-pkg/out; sha256sum linux-pkg/out/*
+      - name: Smoke test .deb (ekstrak, payload first-run, backend sehat 0.1.2)
+        run: |
+          set -eu
+          dpkg-deb -c linux-pkg/out/asteros_0.1.2_amd64.deb | grep -E "payload|asteros-backend|licenses" | head
+          rm -rf /tmp/debtest && mkdir -p /tmp/debtest/root /tmp/debtest/home
+          dpkg-deb -x linux-pkg/out/asteros_0.1.2_amd64.deb /tmp/debtest/root
+          HOME=/tmp/debtest/home ASTEROS_LIB=/tmp/debtest/root/usr/lib/asteros \
+            ASTEROS_SHARE=/tmp/debtest/root/usr/share/asteros \
+            ASTEROS_NO_BROWSER=1 PORT=8899 \
+            /tmp/debtest/root/usr/lib/asteros/asteros-launcher > /tmp/debtest/log 2>&1 &
+          LPID=$!
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8899/api/health > /tmp/debtest/health; then break; fi
+            sleep 1
+          done
+          cat /tmp/debtest/log; cat /tmp/debtest/health; echo
+          grep -q '"versi": "0.1.2"' /tmp/debtest/health || grep -q '"versi":"0.1.2"' /tmp/debtest/health
+          curl -sf http://127.0.0.1:8899/ -o /dev/null && echo "shell 200"
+          ls -l /tmp/debtest/home/.local/share/asteros/payload/
+          test -f /tmp/debtest/home/.local/share/asteros/payload/asteros-tinydroid-0.11.1.tar.gz
+          test -f /tmp/debtest/home/.local/share/asteros/payload/licenses/LICENSE-DROIDUIN.txt
+          kill $LPID || true; sleep 2; pkill -f asteros-backend || true
+          echo "Smoke .deb all-in-one OK"
+      - name: Smoke test AppImage (extract-and-run, backend sehat)
+        run: |
+          set -eu
+          rm -rf /tmp/apptest && mkdir -p /tmp/apptest/home
+          HOME=/tmp/apptest/home ASTEROS_NO_BROWSER=1 PORT=8898 \
+            ./linux-pkg/out/AsterOS-x86_64.AppImage --appimage-extract-and-run \
+            > /tmp/apptest/log 2>&1 &
+          LPID=$!
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:8898/api/health > /tmp/apptest/health; then break; fi
+            sleep 1
+          done
+          cat /tmp/apptest/log; cat /tmp/apptest/health; echo
+          grep -q 'asteros-backend' /tmp/apptest/health
+          ls /tmp/apptest/home/.local/share/asteros/payload/
+          kill $LPID || true; sleep 2; pkill -f asteros-backend || true
+          echo "Smoke AppImage all-in-one OK"
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-allinone-linux, path: "linux-pkg/out/*" }
+      - name: Unggah ke release v0.1.2
+        run: gh release upload v0.1.2 linux-pkg/out/asteros_0.1.2_amd64.deb linux-pkg/out/AsterOS-x86_64.AppImage --clobber -R "$GITHUB_REPOSITORY"

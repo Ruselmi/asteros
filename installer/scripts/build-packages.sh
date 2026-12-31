@@ -41,16 +41,21 @@ DEV=$(cd data/.apk-cache && ls nodejs-*.apk npm-*.apk python3-*.apk git-*.apk cu
 # shellcheck disable=SC2086
 paket dev "asteros-dev-$VERSI.tar.gz" $DEV data/packages.json
 
-# tinydroid: biner dari workspace/tinydroid bila ada (lisensi PolyForm
-# Noncommercial — hanya untuk rilis pribadi Rayhan, periksa sebelum publik)
-if [ -x ../tinydroid/tinydroid-linux-x86_64/tinydroid ]; then
-  mkdir -p "$DIST/.stage/tinydroid"
-  cp -r ../tinydroid/tinydroid-linux-x86_64/. "$DIST/.stage/tinydroid/"
+# tinydroid: bundel 0.11.1 Apache 2.0 dari tinydroid-bundle/stage
+# (biner Windows + Linux x86_64 + image bersama + LICENSE.txt/NOTICE.txt;
+# asal-usul & hash di tinydroid-bundle/README.md). JANGAN ganti dengan
+# biner 0.11.4+ — lisensinya PolyForm Noncommercial.
+if [ -x tinydroid-bundle/stage/tinydroid/tinydroid ] && \
+   [ -f tinydroid-bundle/stage/tinydroid/tinydroid.exe ] && \
+   [ -f tinydroid-bundle/stage/tinydroid/LICENSE.txt ] && \
+   [ -f tinydroid-bundle/stage/tinydroid/NOTICE.txt ]; then
+  mkdir -p "$DIST/.stage"
+  cp -a tinydroid-bundle/stage/tinydroid "$DIST/.stage/tinydroid"
   (cd "$DIST/.stage" && tar --sort=name --owner=0 --group=0 --numeric-owner \
-     --mtime='2026-01-01' -cf - tinydroid | gzip -n -6 > "$DIST/asteros-tinydroid-$VERSI.tar.gz")
+     --mtime='2026-01-01' -cf - tinydroid | gzip -n -9 > "$DIST/asteros-tinydroid-$VERSI.tar.gz")
   rm -rf "$DIST/.stage"
 else
-  echo "!! tinydroid tidak ditemukan di ../tinydroid, paket dilewati" >&2
+  echo "!! bundel Tinydroid 0.11.1 tidak ditemukan di tinydroid-bundle/stage, paket dilewati" >&2
 fi
 
 # browser opsional
@@ -78,7 +83,7 @@ meta = {
  "inti": ("Inti AsterOS", "Shell + backend Rust + sidecar Node. Wajib.", True, True),
  "linux-minimal": ("Linux minimal", "unkernel + Alpine/Buildroot + container. Terminal & aplikasi Linux.", False, True),
  "dev": ("Developer", "Node.js, npm, Python, git, curl, nano (cache apk; dependensi lain dari mirror Alpine).", False, False),
- "tinydroid": ("Android (Tinydroid)", "Runtime APK API 30. Lisensi PolyForm Noncommercial.", False, False),
+ "tinydroid": ("Android (Tinydroid 0.11.1)", "Runtime APK Android API 30 — Tinydroid 0.11.1 berlisensi Apache 2.0 (LICENSE.txt + NOTICE.txt di dalam paket), biner Windows x86_64 + Linux x86_64 dalam satu paket. Versi Tinydroid yang lebih baru (0.11.4+) berlisensi PolyForm Noncommercial, jadi tidak dibundel.", False, False),
  "browser-chromium": ("Browser Chromium", "chrome-headless-shell untuk situs berat.", False, False),
  "browser-servo": ("Browser Servo", "Mesin Servo eksperimental.", False, False),
  "artcraft-office": ("Office ArtCraft (Word/Grid/DeckCraft)", "Pengganti LibreOffice: WordCraft/GridCraft/DeckCraft WASM lokal (alpha, MIT/Apache). Butuh WebGPU/WebGL2; bukan untuk guest Alpine musl.", False, False),

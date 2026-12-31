@@ -26,6 +26,7 @@ import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipInputStream
 
 /**
  * AsterOS host Android: shell AsterOS di WebView penuh layar, halaman web
@@ -71,6 +72,7 @@ class MainActivity : Activity() {
 
     private val backendLock = Any()
     private val booting = AtomicBoolean(false)
+    private val watchdogJalan = AtomicBoolean(false)
     @Volatile private var bootSelesai = false
     @Volatile private var backendProcess: Process? = null
     @Volatile private var backendPort = PORT_AWAL
@@ -124,7 +126,39 @@ class MainActivity : Activity() {
             shell.loadUrl(devUrl)
         } else {
             mulaiBackend()
+            mulaiWatchdog()
         }
+    }
+
+    /**
+     * Watchdog foreground: backend mati/hung saat aplikasi terbuka ->
+     * restart otomatis (tanpa overlay selama shell masih tampil; overlay
+     * error hanya bila restart gagal). Cek identitas /api/health tiap
+     * 5 detik, restart setelah 3x tidak sehat berturut-turut.
+     */
+    private fun mulaiWatchdog() {
+        if (!watchdogJalan.compareAndSet(false, true)) return
+        Thread {
+            var tidakSehat = 0
+            while (!isFinishing && !isDestroyed) {
+                Thread.sleep(5000)
+                if (modeDev || modeFallback || !bootSelesai || booting.get()) {
+                    tidakSehat = 0
+                    continue
+                }
+                if (backendHealthy(backendPort)) {
+                    tidakSehat = 0
+                    continue
+                }
+                tidakSehat++
+                if (tidakSehat >= 3) {
+                    tidakSehat = 0
+                    hostLog("backend tidak sehat (watchdog), restart")
+                    mulaiBackend(tampilOverlay = false)
+                }
+            }
+            watchdogJalan.set(false)
+        }.apply { isDaemon = true }.start()
     }
 
     private fun buatOverlay(): LinearLayout {
@@ -205,9 +239,11 @@ class MainActivity : Activity() {
     }
 
     /** Jalankan/pastikan backend di thread latar, lalu muat shell. */
-    private fun mulaiBackend() {
+    private fun mulaiBackend(tampilOverlay: Boolean = true) {
         if (!booting.compareAndSet(false, true)) return
-        tampilMemuat("Backend lokal sedang dijalankan di HP ini.")
+        if (tampilOverlay) {
+            tampilMemuat("Backend lokal sedang dijalankan di HP ini.")
+        }
         Thread {
             try {
                 val hasil = ensureBackend()
@@ -271,6 +307,12 @@ class MainActivity : Activity() {
                 )
             }
 
+            // Payload all-in-one (linux-minimal/Tinydroid/alpine-android/
+            // ArtCraft, terkompresi) diekstrak sekali saat first-run.
+            // Gagal ekstrak tidak memblokir shell; dicatat jujur di log.
+            runCatching { ekstrakPayload() }
+                .onFailure { hostLog("gagal ekstrak payload all-in-one: ${it.message}") }
+
             val binary = File(applicationInfo.nativeLibraryDir, "libasteros-backend.so")
             if (!binary.exists()) {
                 val alasan = "APK ini dibangun tanpa binary backend " +
@@ -318,6 +360,10 @@ class MainActivity : Activity() {
                     pb.environment().apply {
                         put("ASTER_ROOT", runtime.absolutePath)
                         put("ASTER_DATA", dataDir.absolutePath)
+                        put("ASTER_HOME", filesDir.absolutePath)
+                        // Backend tahu ini HP Android: Tinydroid tidak
+                        // bisa jalan native, install-nya ditolak jujur.
+                        put("ASTER_PLATFORM", "android")
                         put("PORT", chosen.toString())
                         put("ASTER_NODE_PORT", (18787 + (chosen - PORT_AWAL)).toString())
                         put("HOME", filesDir.absolutePath)
@@ -388,6 +434,38 @@ class MainActivity : Activity() {
         }
         penanda.writeText(versi)
         hostLog("assets runtime disalin ke ${runtime.absolutePath} (versi $versi)")
+    }
+
+    /** Ekstrak assets/payload/asteros-payload.zip -> filesDir/payload sekali per versi. */
+    private fun ekstrakPayload() {
+        val tujuan = File(filesDir, "payload")
+        val penanda = File(tujuan, ".terkstrak-$VERSION_NAME-$VERSION_CODE")
+        if (penanda.exists()) return
+        val ada = runCatching { assets.open("payload/asteros-payload.zip") }.getOrNull()
+        if (ada == null) {
+            hostLog("APK tanpa payload all-in-one (assets/payload kosong)")
+            return
+        }
+        tujuan.mkdirs()
+        ZipInputStream(ada).use { zip ->
+            var entri = zip.nextEntry
+            while (entri != null) {
+                val rel = entri.name.removePrefix("payload/")
+                if (rel.isNotEmpty() && !entri.isDirectory) {
+                    val berkas = File(tujuan, rel)
+                    // Tolak path traversal dari isi zip.
+                    if (berkas.canonicalPath.startsWith(tujuan.canonicalPath)) {
+                        berkas.parentFile?.mkdirs()
+                        berkas.outputStream().use { zip.copyTo(it) }
+                        hostLog("payload: $rel (${berkas.length()} byte)")
+                    }
+                }
+                zip.closeEntry()
+                entri = zip.nextEntry
+            }
+        }
+        penanda.writeText("$VERSION_NAME-$VERSION_CODE")
+        hostLog("payload all-in-one terekstrak ke ${tujuan.absolutePath}")
     }
 
     private fun File.readTextOrNull(): String? =
@@ -606,7 +684,7 @@ class MainActivity : Activity() {
         private const val PORT_AKHIR = 8796
         // Samakan dengan versionName/versionCode di app/build.gradle.kts
         // (penanda ekstrak assets runtime).
-        private const val VERSION_NAME = "0.1.1"
-        private const val VERSION_CODE = 2
+        private const val VERSION_NAME = "0.1.2"
+        private const val VERSION_CODE = 3
     }
 }

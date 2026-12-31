@@ -12,7 +12,7 @@ Unicode True
   !define OUT_FILE "AsterOS-Setup.exe"
 !endif
 !ifndef VERSION
-  !define VERSION "0.1.1"
+  !define VERSION "0.1.2"
 !endif
 
 Name "AsterOS"

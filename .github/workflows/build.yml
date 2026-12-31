@@ -13,7 +13,7 @@ jobs:
   #                          %LOCALAPPDATA%\Programs\AsterOS, shortcut
   #                          Start Menu + Desktop, ada uninstaller)
   # Keduanya EXE AsterOS yang sama; paket opsional tetap unduh dari Releases.
-  # Host 0.1.1: health check identitas (/api/health app=asteros-backend,
+  # Host 0.1.2: health check identitas (/api/health app=asteros-backend,
   # fallback /api/status), port bebas 8787..8796 bila 8787 diduduki
   # aplikasi lain, log di <data>/backend.log, watchdog restart backend.
   windows:
@@ -101,7 +101,7 @@ jobs:
           $src = (Resolve-Path out/AsterOS-Portable.exe).Path
           $icon = (Resolve-Path host-tauri/src-tauri/icons/icon.ico).Path
           $outFile = Join-Path (Resolve-Path out).Path "AsterOS-Setup.exe"
-          & $makensis "/DSRC_EXE=$src" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" "/DVERSION=0.1.1" installer/windows/asteros.nsi
+          & $makensis "/DSRC_EXE=$src" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" "/DVERSION=0.1.2" installer/windows/asteros.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem out/*.exe | Select-Object Name, Length
       - name: Uji setup pasang + jalan + copot (diam-diam)

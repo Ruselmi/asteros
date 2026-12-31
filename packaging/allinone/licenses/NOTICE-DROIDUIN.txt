@@ -1,0 +1,666 @@
+Droiduin
+Copyright 2026 The Droiduin Authors
+
+Attribution notices carried over from the NOTICE files of the Android Open Source
+Project's frameworks/base, frameworks/av, libcore and external/apache-http
+(android-15.0.0_r36), as section 4(d) of the Apache License, Version 2.0 asks:
+
+  Android Code
+  Copyright 2005-2008 The Android Open Source Project
+
+  This product includes software developed as part of
+  The Android Open Source Project (http://source.android.com).
+
+  Audio Effects
+  These files are Copyright (C) 2004-2010 NXP Software and
+  Copyright (C) 2010 The Android Open Source Project, but released under
+  the Apache2 License.
+  (framework/src/android/media/audiofx/{EqualizerEngine,StrengthEngine,ReverbEngine}.java)
+
+  Apache HTTP client (org.apache.http.legacy, framework/apache-http and
+  framework/src/org/apache/http)
+  Copyright 2001-2004 The Apache Software Foundation.
+  Copyright 2001-2006 The Apache Software Foundation.
+  Copyright 2003-2004 The Apache Software Foundation.
+  Copyright 2004 The Apache Software Foundation.
+  This product includes software developed at
+  The Apache Software Foundation (http://www.apache.org/).
+
+This product includes software derived from the Android Open Source Project
+(https://source.android.com), licensed under the Apache License, Version 2.0.
+Derived files carry their original license header and a "Derived from AOSP"
+line naming the source path and tag (android-15.0.0_r36):
+
+  crates/apk/src/config/mod.rs          frameworks/base/libs/androidfw (ResourceTypes)
+  crates/apk/src/config/locale.rs       frameworks/base/libs/androidfw (LocaleData)
+  crates/apk/src/config/qualifiers.rs   frameworks/base/libs/androidfw (ResourceTypes)
+  crates/apk/src/config/locale_data.rs  frameworks/base/libs/androidfw (LocaleDataTables)
+  crates/droiduin/src/logcat.rs        system/logging logcat/logcat.cpp, liblog/logprint.cpp (options and output formats)
+  crates/droiduin/src/audio/fx/visualizer.rs  system/media audio_utils/fixedfft.cpp, frameworks/base media/jni/audioeffect/Visualizer.cpp (doFft)
+  crates/droiduin/src/ndk/shim/aaudio/  frameworks/av media/libaaudio (AAudio.h constants, AudioGlobal names, stream validation and state tables)
+  framework/src/droiduin/app/SizeConfigurationBuckets.java  frameworks/base core/java/android/window/SizeConfigurationBuckets.java
+  framework/src/android/media/audiofx/AudioEffect.java             frameworks/base media/java/android/media/audiofx/AudioEffect.java
+  framework/src/android/media/audiofx/Equalizer.java               frameworks/base media/java/android/media/audiofx/Equalizer.java
+  framework/src/android/media/audiofx/BassBoost.java               frameworks/base media/java/android/media/audiofx/BassBoost.java
+  framework/src/android/media/audiofx/Virtualizer.java             frameworks/base media/java/android/media/audiofx/Virtualizer.java
+  framework/src/android/media/audiofx/LoudnessEnhancer.java        frameworks/base media/java/android/media/audiofx/LoudnessEnhancer.java
+  framework/src/android/media/audiofx/PresetReverb.java            frameworks/base media/java/android/media/audiofx/PresetReverb.java
+  framework/src/android/media/audiofx/EnvironmentalReverb.java     frameworks/base media/java/android/media/audiofx/EnvironmentalReverb.java
+  framework/src/android/media/audiofx/Visualizer.java              frameworks/base media/java/android/media/audiofx/Visualizer.java
+  framework/src/android/media/audiofx/EqualizerEngine.java  frameworks/av media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp, EffectBundle.h
+  framework/src/android/media/audiofx/StrengthEngine.java   frameworks/av media/libeffects/lvm/wrapper/Bundle/EffectBundle.cpp, EffectBundle.h
+  framework/src/android/media/audiofx/ReverbEngine.java     frameworks/av media/libeffects/lvm/wrapper/Reverb/EffectReverb.cpp
+  framework/src/android/provider/CloudMediaProvider.java    frameworks/base core/java/android/provider/CloudMediaProvider.java
+  framework/src/android/provider/CloudMediaProviderContract.java  frameworks/base core/java/android/provider/CloudMediaProviderContract.java
+  framework/src/dalvik/system/VMStack.java                  libcore dalvik/src/main/java/dalvik/system/VMStack.java
+  crates/droiduin/src/gamepad/layout.rs  frameworks/base data/keyboards (Generic.kl, Vendor_045e_Product_* Xbox, Vendor_054c_Product_* DualShock 4 / DualSense)
+  crates/droiduin/src/gamepad/device.rs  frameworks/native services/inputflinger/reader (JoystickInputMapper, EventHub)
+  framework/src/droiduin/display/SyntheticJoystick.java  frameworks/base core/java/android/view/ViewRootImpl.java (SyntheticJoystickHandler)
+  framework/src/droiduin/display/Gamepads.java  frameworks/native services/inputflinger/reader/EventHub.cpp (descriptor, controller number), frameworks/base data/keyboards/Generic.kcm (fallback keys), frameworks/base services/core/java/com/android/server/input/InputManagerService.java (VibrationInfo)
+crates/droiduin/src/gamepad/rumble.rs  frameworks/native services/inputflinger/reader (EventHub vibrate, VibratorInputMapper), frameworks/base services/core/jni/com_android_server_input_InputManagerService.cpp (nativeVibrate)
+framework/src/android/hardware/input/InputDeviceVibrator.java  frameworks/base core/java/android/hardware/input/InputDeviceVibrator.java
+framework/src/android/hardware/input/InputDeviceVibratorManager.java  frameworks/base core/java/android/hardware/input/InputDeviceVibratorManager.java
+framework/src/android/os/Vibrator.java  frameworks/base core/java/android/os/Vibrator.java
+  framework/src/dalvik/system/DexPathList.java              libcore dalvik/src/main/java/dalvik/system/DexPathList.java (hidden members apps reflect on)
+  framework/src/android/content/pm/ChangedPackages.java     frameworks/base core/java/android/content/pm/ChangedPackages.java
+  framework/src/android/hardware/DataSpace.java             frameworks/base core/java/android/hardware/DataSpace.java
+  framework/src/android/net/Credentials.java                     frameworks/base core/java/android/net/Credentials.java
+  framework/src/android/net/DhcpInfo.java                        packages/modules/Connectivity framework/src/android/net/DhcpInfo.java
+  framework/src/android/net/LocalServerSocket.java               frameworks/base core/java/android/net/LocalServerSocket.java
+  framework/src/android/net/LocalSocket.java                     frameworks/base core/java/android/net/LocalSocket.java
+  framework/src/android/net/LocalSocketAddress.java              frameworks/base core/java/android/net/LocalSocketAddress.java
+  framework/src/android/net/LocalSocketImpl.java                 frameworks/base core/java/android/net/LocalSocketImpl.java
+  framework/src/android/net/SSLCertificateSocketFactory.java     frameworks/base core/java/android/net/SSLCertificateSocketFactory.java
+  framework/src/android/os/Build.java (Partition, getFingerprintedPartitions)  frameworks/base core/java/android/os/Build.java
+  framework/src/android/content/{IContentProvider,ContentProviderNative}.java, android/os/RemoteCallback.java  frameworks/base core/java/android/content/{IContentProvider,ContentProviderNative}.java, core/java/android/os/RemoteCallback.java
+  framework/src/android/view/Surface.java (CREATOR, parcel layout)  frameworks/base core/java/android/view/Surface.java
+  framework/src/android/view/SurfaceView.java (updateSurface visibility and lifecycle logic)  frameworks/base core/java/android/view/SurfaceView.java
+  framework/src/android/os/VibrationEffect.java (Composition checks, one-shot and waveform)  frameworks/base core/java/android/os/VibrationEffect.java, vibrator/PrimitiveSegment.java
+  framework/src/droiduin/app/ApplicationPackageManager.java (getLaunchIntentSenderForPackage)  frameworks/base services/core/java/com/android/server/pm/ResolveIntentHelper.java
+  framework/src/android/system/SystemCleaner.java                 libcore luni/src/main/java/android/system/SystemCleaner.java
+  framework/src/android/content/AbstractThreadedSyncAdapter.java   frameworks/base core/java/android/content/AbstractThreadedSyncAdapter.java
+  framework/src/android/content/SyncResult.java                    frameworks/base core/java/android/content/SyncResult.java
+  framework/src/android/content/SyncStats.java                     frameworks/base core/java/android/content/SyncStats.java
+  framework/src/android/content/SyncInfo.java                      frameworks/base core/java/android/content/SyncInfo.java
+  framework/src/android/content/SyncAdapterType.java               frameworks/base core/java/android/content/SyncAdapterType.java
+  framework/src/android/content/PeriodicSync.java                  frameworks/base core/java/android/content/PeriodicSync.java
+  framework/src/android/content/SyncRequest.java                   frameworks/base core/java/android/content/SyncRequest.java
+  framework/src/android/content/SyncContext.java                   frameworks/base core/java/android/content/SyncContext.java
+  framework/src/android/content/RestrictionEntry.java              frameworks/base core/java/android/content/RestrictionEntry.java
+  framework/src/android/content/RestrictionsManager.java           frameworks/base core/java/android/content/RestrictionsManager.java, services/restrictions/java/com/android/server/restrictions/RestrictionsManagerService.java
+  framework/src/android/media/session/MediaSessionManager.java    frameworks/base media/java/android/media/session/MediaSessionManager.java, services/core/java/com/android/server/media/MediaSessionService.java
+  framework/src/android/os/DropBoxManager.java                     frameworks/base core/java/android/os/DropBoxManager.java, services/core/java/com/android/server/DropBoxManagerService.java
+  framework/src/android/media/projection/MediaProjectionManager.java  frameworks/base media/java/android/media/projection/MediaProjectionManager.java
+  framework/src/android/media/projection/MediaProjectionConfig.java   frameworks/base media/java/android/media/projection/MediaProjectionConfig.java
+  framework/src/android/view/textservice/TextServicesManager.java  frameworks/base core/java/android/view/textservice/TextServicesManager.java, services/core/java/com/android/server/textservices/TextServicesManagerService.java
+  framework/src/android/view/textservice/SpellCheckerSession.java  frameworks/base core/java/android/view/textservice/SpellCheckerSession.java
+  framework/src/android/companion/virtual/VirtualDeviceManager.java  frameworks/base core/java/android/companion/virtual/VirtualDeviceManager.java
+  framework/src/android/app/GameManager.java                       frameworks/base core/java/android/app/GameManager.java, services/core/java/com/android/server/app/GameManagerService.java
+  framework/src/android/app/GameState.java                         frameworks/base core/java/android/app/GameState.java
+  framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
+  framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
+  framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
+  framework/src/android/os/Messenger.java                   frameworks/base core/java/android/os/Messenger.java
+  framework/src/android/os/IMessenger.java                  frameworks/base core/java/android/os/IMessenger.aidl (written out)
+  framework/src/android/os/ConditionVariable.java           frameworks/base core/java/android/os/ConditionVariable.java
+  framework/src/android/media/audiofx/AudioEffect.java      frameworks/base media/java/android/media/audiofx/AudioEffect.java (effect type ids)
+  framework/src/android/os/VibrationAttributes.java         frameworks/base core/java/android/os/VibrationAttributes.java (usage mapping)
+  framework/apache-http/src/**                              external/apache-http src/** and android/src/** (org.apache.http.legacy library; each file names its origin)
+  framework/src/org/apache/http/**                          frameworks/base core/java/org/apache/http/**
+  framework/location-provider/src/com/android/location/provider/{FusedProvider,GeocodeProvider,LocationProviderBase,LocationRequestUnbundled,ProviderPropertiesUnbundled,ProviderRequestUnbundled}.java  frameworks/base location/lib/java/com/android/location/provider/ (com.android.location.provider library)
+  framework/location-provider/src/android/location/GeocoderParams.java  frameworks/base location/lib/java/android/location/GeocoderParams.java
+  framework/window-extensions/src/androidx/window/extensions/**  prebuilts/sdk current/androidx/m2repository/androidx/window/extensions/ extensions-1.6.0-alpha01 sources (and core-1.1.0-alpha01 for core/util/function/*), except the files below and embedding/SplitController.java
+  framework/window-extensions/src/androidx/window/common/{BaseDataProducer,AcceptOnceConsumer,EmptyLifecycleCallbacksAdapter,ExtensionHelper,collections/ListUtil,layout/CommonFoldingFeature,layout/DisplayFoldFeatureCommon}.java  frameworks/base libs/WindowManager/Jetpack/src/androidx/window/common/ (adapted)
+  framework/window-extensions/src/androidx/window/extensions/{WindowExtensionsProvider,WindowExtensionsImpl,layout/WindowLayoutComponentImpl,layout/DisplayFoldFeatureUtil,util/DeduplicateConsumer,embedding/SplitPresenter,embedding/SplitAttributesHelper}.java  frameworks/base libs/WindowManager/Jetpack/src/androidx/window/extensions/ (adapted)
+  framework/window-sidecar/src/androidx/window/sidecar/{SidecarProvider,SidecarImpl,SidecarHelper}.java  frameworks/base libs/WindowManager/Jetpack/src/androidx/window/sidecar/ (adapted)
+  framework/window-sidecar/src/androidx/window/sidecar/{SidecarInterface,SidecarDeviceState,SidecarDisplayFeature,SidecarWindowLayoutInfo}.java  frameworks/base libs/WindowManager/Jetpack/window-sidecar-release.aar
+  framework/src/android/net/VpnService.java          frameworks/base core/java/android/net/VpnService.java
+  framework/src/android/net/IpPrefix.java            frameworks/base core/java/android/net/IpPrefix.java (packages/modules/Connectivity framework/src/android/net/IpPrefix.java)
+  framework/src/android/net/ProxyInfo.java          packages/modules/Connectivity framework/src/android/net/ProxyInfo.java
+  framework/src/android/net/Proxy.java              frameworks/base core/java/android/net/Proxy.java
+  framework/src/android/app/assist/AssistStructure.java  frameworks/base core/java/android/app/assist/AssistStructure.java
+  framework/src/android/service/autofill/{Dataset,FillResponse,SaveInfo,Field,Presentations}.java  frameworks/base core/java/android/service/autofill/
+  framework/src/droiduin/autofill/FillWindow.java   frameworks/base services/autofill/java/com/android/server/autofill/ui/FillUi.java (adapted)
+  framework/src/droiduin/autofill/SaveWindow.java   frameworks/base services/autofill/java/com/android/server/autofill/ui/SaveUi.java (adapted)
+  framework/src/android/content/res/ResourcesImpl.java  frameworks/base core/java/android/content/res/ResourcesImpl.java
+  framework/src/android/app/slice/{Slice,SliceItem,SliceSpec}.java  frameworks/base core/java/android/app/slice/
+  framework/src/android/service/credentials/{Action,BeginCreateCredentialRequest,BeginCreateCredentialResponse,BeginGetCredentialOption,BeginGetCredentialRequest,BeginGetCredentialResponse,CallingAppInfo,ClearCredentialStateRequest,CreateCredentialRequest,CreateEntry,CredentialEntry,GetCredentialRequest,RemoteEntry}.java  frameworks/base core/java/android/service/credentials/
+  framework/src/android/credentials/{ClearCredentialStateException,ClearCredentialStateRequest,CredentialDescription,RegisterCredentialDescriptionRequest,UnregisterCredentialDescriptionRequest}.java  frameworks/base core/java/android/credentials/
+  framework/src/android/location/provider/ProviderProperties.java  frameworks/base location/java/android/location/provider/ProviderProperties.java
+  framework/src/android/hardware/camera2/CameraCharacteristics.java  frameworks/base core/java/android/hardware/camera2/CameraCharacteristics.java (keys)
+  framework/src/android/hardware/camera2/CaptureRequest.java  frameworks/base core/java/android/hardware/camera2/CaptureRequest.java (keys)
+  framework/src/android/hardware/camera2/CaptureResult.java   frameworks/base core/java/android/hardware/camera2/CaptureResult.java (keys)
+  framework/src/android/hardware/Camera.java                frameworks/base core/java/android/hardware/Camera.java (Size, Area, Parameters)
+  framework/src/android/os/MessageQueue.java                frameworks/base core/java/android/os/LegacyMessageQueue/MessageQueue.java
+  framework/src/android/util/SuperNotCalledException.java   frameworks/base core/java/android/util/SuperNotCalledException.java
+  framework/src/android/util/TypedValue.java                frameworks/base core/java/android/util/TypedValue.java
+  framework/src/android/util/DisplayMetrics.java            frameworks/base core/java/android/util/DisplayMetrics.java
+  framework/src/android/content/res/TypedArray.java         frameworks/base core/java/android/content/res/TypedArray.java (+ XmlUtils helpers)
+  framework/src/android/content/res/XmlBlock.java           frameworks/base core/java/android/content/res/XmlBlock.java
+  framework/src/android/content/res/ColorStateList.java     frameworks/base core/java/android/content/res/ColorStateList.java (+ StateSet, lStar, theme application)
+  framework/src/android/graphics/Color.java                 frameworks/base graphics/java/android/graphics/Color.java (int helpers, parseColor)
+  framework/src/android/content/res/FontScaleConverter{,Impl,Factory}.java  frameworks/base core/java/android/content/res/
+  framework/src/com/android/internal/graphics/ColorUtils.java  frameworks/base core/java/com/android/internal/graphics/ColorUtils.java
+  framework/src/com/android/internal/graphics/cam/{Cam,CamUtils,Frame,HctSolver}.java  frameworks/base core/java/com/android/internal/graphics/cam/
+  framework/src/android/os/LocaleList.java                  frameworks/base core/java/android/os/LocaleList.java (locale matching)
+  framework/src/android/graphics/Insets.java                frameworks/base graphics/java/android/graphics/Insets.java
+  framework/src/android/graphics/ImageDecoder.java          frameworks/base graphics/java/android/graphics/ImageDecoder.java
+  framework/src/android/view/View.java                      frameworks/base core/java/android/view/View.java (selected logic; draw path, fading edges, scroll bars, nested scrolling)
+  framework/src/android/view/ViewGroup.java                 frameworks/base core/java/android/view/ViewGroup.java (selected logic)
+  framework/src/android/view/DisplayEventReceiver.java      frameworks/base core/java/android/view/DisplayEventReceiver.java (hidden; constructor, dispose)
+  framework/src/android/view/AccessibilityInteractionController.java  frameworks/base core/java/android/view/AccessibilityInteractionController.java (hidden; constructor, performAccessibilityActionUiThread)
+  framework/src/android/view/LayoutInflater.java            frameworks/base core/java/android/view/LayoutInflater.java
+  framework/src/android/view/KeyEvent.java                  frameworks/base core/java/android/view/KeyEvent.java
+  framework/src/android/view/Gravity.java                   frameworks/base core/java/android/view/Gravity.java
+  framework/src/android/widget/FrameLayout.java             frameworks/base core/java/android/widget/FrameLayout.java
+  framework/src/android/widget/LinearLayout.java            frameworks/base core/java/android/widget/LinearLayout.java
+  framework/src/android/graphics/Rect.java                  frameworks/base graphics/java/android/graphics/Rect.java
+  framework/src/android/graphics/RectF.java                 frameworks/base graphics/java/android/graphics/RectF.java
+  framework/src/android/graphics/Point.java                 frameworks/base graphics/java/android/graphics/Point.java
+  framework/src/android/graphics/PointF.java                frameworks/base graphics/java/android/graphics/PointF.java
+  framework/src/android/util/StateSet.java                  frameworks/base core/java/android/util/StateSet.java
+  framework/src/android/graphics/Bitmap.java                frameworks/base graphics/java/android/graphics/Bitmap.java
+  framework/src/android/graphics/BitmapFactory.java         frameworks/base graphics/java/android/graphics/BitmapFactory.java
+  framework/src/android/graphics/drawable/*.java            frameworks/base graphics/java/android/graphics/drawable/ (Drawable, ColorDrawable,
+                                                            GradientDrawable, DrawableContainer, StateListDrawable, DrawableWrapper,
+                                                            InsetDrawable, LayerDrawable, RippleDrawable, BitmapDrawable, NinePatchDrawable)
+  framework/src/android/widget/GridLayout.java              frameworks/base core/java/android/widget/GridLayout.java
+  framework/src/android/widget/Space.java                   frameworks/base core/java/android/widget/Space.java
+  framework/src/android/view/ViewTreeObserver.java          frameworks/base core/java/android/view/ViewTreeObserver.java
+  framework/src/android/text/{TextPaint,Layout,StaticLayout,BoringLayout}.java   frameworks/base core/java/android/text/
+  framework/src/android/content/IntentFilter.java           frameworks/base core/java/android/content/IntentFilter.java
+  framework/src/android/os/Parcel.java                      frameworks/base core/java/android/os/Parcel.java
+  framework/src/android/os/PatternMatcher.java              frameworks/base core/java/android/os/PatternMatcher.java
+  framework/src/android/app/{Dialog,AlertDialog}.java  frameworks/base core/java/android/app/
+  framework/src/android/widget/{ViewAnimator,ViewSwitcher,ViewFlipper}.java  frameworks/base core/java/android/widget/
+  framework/src/android/content/Intent.java (parseIntent)  frameworks/base core/java/android/content/Intent.java
+  framework/src/android/content/pm/ApplicationInfo.java (dump)  frameworks/base core/java/android/content/pm/ApplicationInfo.java
+  framework/src/android/content/pm/PackageItemInfo.java (dumpFront, dumpBack)  frameworks/base core/java/android/content/pm/PackageItemInfo.java
+  framework/src/android/widget/{Filter,CursorAdapter,CursorFilter,ResourceCursorAdapter,SimpleCursorAdapter,SimpleAdapter,AbsSpinner,Spinner,AutoCompleteTextView}.java  frameworks/base core/java/android/widget/
+  framework/src/android/view/animation/{Animation,AnimationSet,AlphaAnimation,TranslateAnimation,ScaleAnimation,RotateAnimation,Transformation,LayoutAnimationController,GridLayoutAnimationController}.java  frameworks/base core/java/android/view/animation/
+  framework/src/android/widget/Scroller.java  frameworks/base core/java/android/widget/Scroller.java
+  framework/src/android/app/LoaderManager.java  frameworks/base core/java/android/app/LoaderManager.java
+  framework/src/android/app/ResourcesManager.java  frameworks/base core/java/android/app/ResourcesManager.java
+  framework/src/android/content/{Loader,AsyncTaskLoader,CursorLoader}.java  frameworks/base core/java/android/content/
+  framework/src/android/content/UriMatcher.java  frameworks/base core/java/android/content/UriMatcher.java
+  framework/src/android/app/IntentService.java  frameworks/base core/java/android/app/IntentService.java
+  framework/src/android/os/HandlerThread.java  frameworks/base core/java/android/os/HandlerThread.java
+  framework/src/android/text/InputFilter.java  frameworks/base core/java/android/text/InputFilter.java
+  framework/src/android/widget/{ExpandableListView,ExpandableListConnector,ExpandableListPosition,BaseExpandableListAdapter,SimpleExpandableListAdapter,MultiAutoCompleteTextView}.java  frameworks/base core/java/android/widget/
+  framework/src/android/text/Html.java  frameworks/base core/java/android/text/Html.java (markup read by our own droiduin/text/HtmlReader, not TagSoup)
+  framework/src/android/text/style/{AbsoluteSize,Alignment,BackgroundColor,Bullet,CharacterStyle,Clickable,DynamicDrawable,ForegroundColor,Image,LeadingMargin,MetricAffecting,Quote,RelativeSize,Replacement,Strikethrough,Style,Subscript,Superscript,Typeface,URL,Underline}*.java  frameworks/base core/java/android/text/style/
+  framework/src/android/graphics/drawable/{Icon,ClipDrawable,ScaleDrawable,AnimationScaleListDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/widget/{ProgressBar,AbsSeekBar,SeekBar,RatingBar}.java  frameworks/base core/java/android/widget/
+  framework/src/android/graphics/Matrix.java (setRectToRect, setPolyToPoly)  Skia src/core/SkMatrix.cpp (BSD-3-Clause)
+  framework/src/android/os/AsyncTask.java  frameworks/base core/java/android/os/AsyncTask.java
+  framework/src/org/xmlpull/v1/{XmlPullParserFactory,sax2/Driver}.java  libcore xml/src/main/java/org/xmlpull/v1/ (XmlPull API, public domain, xmlpull.org)
+  framework/src/org/json/{JSON,JSONArray,JSONException,JSONObject,JSONStringer,JSONTokener}.java  libcore json/src/main/java/org/json/
+  framework/src/android/text/{TextLine,SpanSet}.java, android/text/style/{TabStopSpan,LineHeightSpan,LineBackgroundSpan}.java  frameworks/base core/java/android/text/
+  framework/src/android/text/method/{LinkMovementMethod,ScrollingMovementMethod,Touch}.java, android/text/util/Linkify.java, android/util/Patterns.java  frameworks/base core/java/android/text/, core/java/android/util/Patterns.java
+  framework/src/android/window/{BackEvent,OnBackAnimationCallback}.java  frameworks/base core/java/android/window/
+  framework/src/android/util/LruCache.java  frameworks/base core/java/android/util/LruCache.java
+  framework/src/com/android/internal/view/menu/ContextMenuBuilder.java  frameworks/base core/java/com/android/internal/view/menu/ContextMenuBuilder.java
+  framework/src/android/opengl/{GLES20,GLES30,GLES31,GLES32,GLES31Ext,EGL14,EGLObjectHandle,EGLDisplay,EGLContext,EGLSurface,EGLConfig,Matrix,GLException,GLU,GLSurfaceView,GLUtils}.java  frameworks/base opengl/java/android/opengl/ (natives generated by tools/glgen from these and frameworks/native checks.spec)
+  framework/src/android/graphics/{Color,ColorSpace}.java  frameworks/base graphics/java/android/graphics/
+  framework/src/android/graphics/drawable/{ShapeDrawable,PaintDrawable}.java, drawable/shapes/{Shape,RectShape,OvalShape,RoundRectShape,ArcShape,PathShape}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/graphics/Outline.java  frameworks/base graphics/java/android/graphics/Outline.java
+  framework/src/android/app/TaskStackBuilder.java  frameworks/base core/java/android/app/TaskStackBuilder.java
+  framework/src/android/text/format/DateFormat.java  frameworks/base core/java/android/text/format/DateFormat.java
+  framework/src/android/app/Activity.java (up navigation: getParentActivityIntent, onNavigateUp, shouldUpRecreateTask, navigateUpTo)  frameworks/base core/java/android/app/Activity.java
+  framework/src/android/provider/DocumentsContract.java  frameworks/base core/java/android/provider/DocumentsContract.java
+  framework/src/android/content/ContentUris.java  frameworks/base core/java/android/content/ContentUris.java
+  framework/src/android/view/autofill/{AutofillId,AutofillValue}.java, android/view/ViewOutlineProvider.java  frameworks/base core/java/android/view/
+  framework/src/android/os/CountDownTimer.java, android/appwidget/{AppWidgetProvider,AppWidgetProviderInfo}.java, android/view/{ScaleGestureDetector,PointerIcon}.java  frameworks/base core/java/android/
+  framework/src/android/app/Activity.java (managed dialogs, onProvideKeyboardShortcuts)  frameworks/base core/java/android/app/Activity.java
+  framework/src/android/widget/{TextView,TextViewAutoSizer}.java (auto-size, bringPointIntoView, extended paddings, text appearance, layout core, editor hooks)  frameworks/base core/java/android/widget/TextView.java
+  framework/src/android/view/MenuInflater.java  frameworks/base core/java/android/view/MenuInflater.java
+  framework/src/android/widget/{AdapterView,ArrayAdapter,BaseAdapter,HeaderViewListAdapter,CheckedTextView,RelativeLayout,PopupWindow,ListPopupWindow,PopupMenu,DropDownListView,MenuPopupWindow,ForwardingListener,MenuItemHoverListener}.java  frameworks/base core/java/android/widget/
+  framework/src/com/android/internal/app/AlertController.java  frameworks/base core/java/com/android/internal/app/AlertController.java
+  framework/src/com/android/internal/widget/{AlertDialogLayout,ButtonBarLayout,DialogTitle}.java  frameworks/base core/java/com/android/internal/widget/
+  framework/src/com/android/internal/view/menu/{MenuBuilder,MenuItemImpl,SubMenuBuilder,MenuPresenter,MenuView,MenuHelper,MenuPopup,StandardMenuPopup,MenuPopupHelper,MenuAdapter,ListMenuItemView,ShowableListMenu}.java  frameworks/base core/java/com/android/internal/view/menu/
+  framework/src/android/view/{AbsSavedState,FocusFinder}.java  frameworks/base core/java/android/view/
+  framework/src/android/net/Uri.java                        frameworks/base core/java/android/net/Uri.java
+  framework/src/android/widget/{CompoundButton,CheckBox,RadioButton,RadioGroup,Switch,ToggleButton}.java  frameworks/base core/java/android/widget/
+  framework/src/android/text/method/{MetaKeyKeyListener,BaseKeyListener,TextKeyListener,QwertyKeyListener,NumberKeyListener,DigitsKeyListener,BaseMovementMethod,ArrowKeyMovementMethod}.java  frameworks/base core/java/android/text/method/
+  framework/src/android/database/*.java                     frameworks/base core/java/android/database/ (cursor classes, DatabaseUtils, ...)
+  framework/src/android/database/sqlite/*.java              frameworks/base core/java/android/database/sqlite/
+  framework/src/android/content/ContentValues.java          frameworks/base core/java/android/content/ContentValues.java
+  framework/src/android/os/{CancellationSignal,OperationCanceledException}.java  frameworks/base core/java/android/os/
+  framework/src/android/util/Pair.java                      frameworks/base core/java/android/util/Pair.java
+  framework/src/android/util/Range.java                     frameworks/base core/java/android/util/Range.java
+  framework/src/android/view/ViewStub.java                  frameworks/base core/java/android/view/ViewStub.java
+  framework/src/android/os/FileObserver.java                frameworks/base core/java/android/os/FileObserver.java
+  framework/src/android/hardware/SensorManager.java         frameworks/base core/java/android/hardware/SensorManager.java (rotation-matrix helpers)
+  framework/src/android/text/style/TextAppearanceSpan.java  frameworks/base core/java/android/text/style/TextAppearanceSpan.java
+  framework/src/android/widget/AbsoluteLayout.java          frameworks/base core/java/android/widget/AbsoluteLayout.java
+  framework/src/android/webkit/{WebViewClient,WebChromeClient}.java  frameworks/base core/java/android/webkit/
+  framework/src/android/webkit/MimeTypeMap.java             frameworks/base core/java/android/webkit/MimeTypeMap.java (getFileExtensionFromUrl)
+  framework/src/android/util/PathParser.java                frameworks/base core/java/android/util/PathParser.java (+ libs/hwui PathParser.cpp, VectorDrawableUtils.cpp)
+  framework/src/android/graphics/drawable/VectorDrawable.java  frameworks/base graphics/.../VectorDrawable.java (+ libs/hwui VectorDrawable.cpp, GradientColor.java)
+  framework/src/android/graphics/drawable/{AnimatedVectorDrawable,Animatable2}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/animation/*.java                    frameworks/base core/java/android/animation/
+  framework/src/android/view/animation/*.java               frameworks/base core/java/android/view/animation/
+  framework/src/android/util/{Property,FloatProperty,IntProperty,ReflectiveProperty}.java  frameworks/base core/java/android/util/
+  framework/src/android/view/ViewPropertyAnimator.java      frameworks/base core/java/android/view/ViewPropertyAnimator.java
+  framework/src/android/graphics/PathMeasure.java           frameworks/base graphics/java/android/graphics/PathMeasure.java
+  framework/src/android/graphics/drawable/{AnimatedStateListDrawable,AnimationDrawable,TransitionDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/graphics/drawable/{RippleDrawable,RippleShader,RippleAnimationSession,AdaptiveIconDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/graphics/{Matrix44,DrawFilter,PaintFlagsDrawFilter}.java  frameworks/base graphics/java/android/graphics/ (PaintFlagsDrawFilter also libs/hwui/jni/PaintFilter.cpp)
+  framework/src/android/text/{Editable,Selection,Spannable,SpannableString,SpannableStringBuilder,SpannableStringInternal,SpannedString,TextUtils,Highlights,PrecomputedText}.java  frameworks/base core/java/android/text/
+  framework/src/android/util/{ArrayMap,ArraySet,ContainerHelpers,LongArray,LongSparseArray,MapCollections,SparseArray,SparseBooleanArray,SparseIntArray,SparseLongArray}.java  frameworks/base core/java/android/util/
+  framework/src/android/view/{GestureDetector,VelocityTracker}.java  frameworks/base core/java/android/view/ (VelocityTracker from libs/input VelocityTracker.cpp)
+  framework/src/android/widget/{EditText,HorizontalScrollView,ImageButton,ImageView,OverScroller,ScrollView,TableLayout,TableRow}.java  frameworks/base core/java/android/widget/
+  framework/src/android/content/res/{Configuration,ConstantState}.java  frameworks/base core/java/android/content/res/
+  framework/src/android/database/{Observable,DataSetObservable}.java  frameworks/base core/java/android/database/
+  framework/src/com/android/internal/util/GrowingArrayUtils.java  frameworks/base core/java/com/android/internal/util/
+  framework/src/android/graphics/drawable/{VectorDrawableNodes,VectorGradient}.java  split out of VectorDrawable.java (same AOSP sources; VectorGradient from content/res/GradientColor.java)
+  framework/src/android/media/{MediaMetadata,MediaDescription,Rating,PlaybackParams}.java  frameworks/base media/java/android/media/
+  framework/src/android/media/session/PlaybackState.java    frameworks/base media/java/android/media/session/PlaybackState.java
+
+  framework/src/android/app/AppOpsManager.java              frameworks/base core/java/android/app/AppOpsManager.java (op table)
+  framework/src/android/net/UrlQuerySanitizer.java          frameworks/base core/java/android/net/UrlQuerySanitizer.java
+  framework/src/android/widget/SearchView.java              frameworks/base core/java/android/widget/SearchView.java
+  framework/src/android/view/TouchDelegate.java             frameworks/base core/java/android/view/TouchDelegate.java
+  framework/src/android/text/format/DateUtilsBridge.java    frameworks/base core/java/android/text/format/DateUtilsBridge.java
+  framework/src/android/text/format/Time.java               frameworks/base core/java/android/text/format/Time.java
+  framework/src/android/speech/tts/Voice.java               frameworks/base core/java/android/speech/tts/Voice.java
+  framework/src/android/text/format/TimeFormatter.java      frameworks/base core/java/android/text/format/TimeFormatter.java
+  framework/src/android/widget/Gallery.java                 frameworks/base core/java/android/widget/Gallery.java
+  framework/src/android/widget/MediaController.java         frameworks/base core/java/android/widget/MediaController.java
+  framework/src/android/widget/DatePicker.java             frameworks/base core/java/android/widget/DatePicker.java
+  framework/src/android/widget/DatePickerCalendarDelegate.java frameworks/base core/java/android/widget/DatePickerCalendarDelegate.java
+  framework/src/android/widget/DatePickerSpinnerDelegate.java frameworks/base core/java/android/widget/DatePickerSpinnerDelegate.java
+  framework/src/android/widget/DayPickerView.java          frameworks/base core/java/android/widget/DayPickerView.java
+  framework/src/android/widget/DayPickerViewPager.java     frameworks/base core/java/android/widget/DayPickerViewPager.java
+  framework/src/android/widget/DayPickerPagerAdapter.java  frameworks/base core/java/android/widget/DayPickerPagerAdapter.java
+  framework/src/android/widget/SimpleMonthView.java        frameworks/base core/java/android/widget/SimpleMonthView.java
+  framework/src/android/widget/YearPickerView.java         frameworks/base core/java/android/widget/YearPickerView.java
+  framework/src/android/widget/TimePicker.java             frameworks/base core/java/android/widget/TimePicker.java
+  framework/src/android/widget/TimePickerClockDelegate.java frameworks/base core/java/android/widget/TimePickerClockDelegate.java
+  framework/src/android/widget/RadialTimePickerView.java   frameworks/base core/java/android/widget/RadialTimePickerView.java
+  framework/src/android/widget/TimePickerSpinnerDelegate.java frameworks/base core/java/android/widget/TimePickerSpinnerDelegate.java
+  framework/src/android/widget/TextInputTimePickerView.java frameworks/base core/java/android/widget/TextInputTimePickerView.java
+  framework/src/android/widget/NumberPicker.java           frameworks/base core/java/android/widget/NumberPicker.java
+  framework/src/android/widget/CalendarView.java           frameworks/base core/java/android/widget/CalendarView.java
+  framework/src/android/widget/CalendarViewLegacyDelegate.java frameworks/base core/java/android/widget/CalendarViewLegacyDelegate.java
+  framework/src/android/widget/CalendarViewMaterialDelegate.java frameworks/base core/java/android/widget/CalendarViewMaterialDelegate.java
+  framework/src/android/app/DatePickerDialog.java          frameworks/base core/java/android/app/DatePickerDialog.java
+  framework/src/android/app/TimePickerDialog.java          frameworks/base core/java/android/app/TimePickerDialog.java
+  framework/src/com/android/internal/widget/ViewPager.java frameworks/base core/java/com/android/internal/widget/ViewPager.java
+  framework/src/com/android/internal/widget/PagerAdapter.java frameworks/base core/java/com/android/internal/widget/PagerAdapter.java
+  framework/src/com/android/internal/widget/ExploreByTouchHelper.java frameworks/base core/java/com/android/internal/widget/ExploreByTouchHelper.java
+  framework/src/com/android/internal/widget/NumericTextView.java frameworks/base core/java/com/android/internal/widget/NumericTextView.java
+  framework/src/com/android/internal/widget/DialogViewAnimator.java frameworks/base core/java/com/android/internal/widget/DialogViewAnimator.java
+  framework/src/android/util/MathUtils.java                frameworks/base core/java/android/util/MathUtils.java (subset)
+  framework/src/android/util/IntArray.java                 frameworks/base core/java/android/util/IntArray.java (subset)
+  framework/src/android/graphics/ComposeShader.java        frameworks/base graphics/java/android/graphics/ComposeShader.java
+  framework/src/android/util/Base64.java                    frameworks/base core/java/android/util/Base64.java
+  framework/src/android/location/{Criteria,Address,LocationListener,GnssStatus}.java  frameworks/base location/java/android/location/
+  framework/src/android/location/Location.java              frameworks/base core/java/android/location/Location.java
+  framework/src/android/util/XmlPullAttributes.java         frameworks/base core/java/android/util/XmlPullAttributes.java
+  framework/src/com/android/internal/util/XmlUtils.java     frameworks/base core/java/com/android/internal/util/XmlUtils.java (value conversions)
+  framework/src/android/view/inputmethod/BaseInputConnection.java  frameworks/base core/java/android/view/inputmethod/BaseInputConnection.java
+  framework/src/android/graphics/drawable/PictureDrawable.java  frameworks/base graphics/java/android/graphics/drawable/PictureDrawable.java
+  framework/src/android/opengl/{GLES10,GLES10Ext,GLES11,GLES11Ext}.java  frameworks/base opengl/java/android/opengl/ (generated by tools/glgen from AOSP's API)
+  framework/src/android/app/ListActivity.java              frameworks/base core/java/android/app/ListActivity.java
+  framework/src/android/content/AsyncQueryHandler.java     frameworks/base core/java/android/content/AsyncQueryHandler.java
+  framework/src/android/preference/CheckBoxPreference.java frameworks/base core/java/android/preference/CheckBoxPreference.java
+  framework/src/android/preference/DialogPreference.java   frameworks/base core/java/android/preference/DialogPreference.java
+  framework/src/android/preference/EditTextPreference.java frameworks/base core/java/android/preference/EditTextPreference.java
+  framework/src/android/preference/GenericInflater.java    frameworks/base core/java/android/preference/GenericInflater.java
+  framework/src/android/preference/ListPreference.java     frameworks/base core/java/android/preference/ListPreference.java
+  framework/src/android/preference/MultiSelectListPreference.java frameworks/base core/java/android/preference/MultiSelectListPreference.java
+  framework/src/android/preference/Preference.java         frameworks/base core/java/android/preference/Preference.java
+  framework/src/android/preference/PreferenceActivity.java frameworks/base core/java/android/preference/PreferenceActivity.java
+  framework/src/android/preference/PreferenceCategory.java frameworks/base core/java/android/preference/PreferenceCategory.java
+  framework/src/android/preference/PreferenceDataStore.java frameworks/base core/java/android/preference/PreferenceDataStore.java
+  framework/src/android/preference/PreferenceFragment.java frameworks/base core/java/android/preference/PreferenceFragment.java
+  framework/src/android/preference/PreferenceFrameLayout.java frameworks/base core/java/android/preference/PreferenceFrameLayout.java
+  framework/src/android/preference/PreferenceGroup.java    frameworks/base core/java/android/preference/PreferenceGroup.java
+  framework/src/android/preference/PreferenceGroupAdapter.java frameworks/base core/java/android/preference/PreferenceGroupAdapter.java
+  framework/src/android/preference/PreferenceInflater.java frameworks/base core/java/android/preference/PreferenceInflater.java
+  framework/src/android/preference/PreferenceManager.java  frameworks/base core/java/android/preference/PreferenceManager.java
+  framework/src/android/preference/PreferenceScreen.java   frameworks/base core/java/android/preference/PreferenceScreen.java
+  framework/src/android/preference/RingtonePreference.java frameworks/base core/java/android/preference/RingtonePreference.java
+  framework/src/android/preference/SwitchPreference.java   frameworks/base core/java/android/preference/SwitchPreference.java
+  framework/src/android/preference/TwoStatePreference.java frameworks/base core/java/android/preference/TwoStatePreference.java
+  framework/src/com/android/internal/widget/PreferenceImageView.java frameworks/base core/java/com/android/internal/widget/PreferenceImageView.java
+  framework/src/android/app/FragmentBreadCrumbs.java       frameworks/base core/java/android/app/FragmentBreadCrumbs.java
+  framework/src/android/webkit/URLUtil.java                frameworks/base core/java/android/webkit/URLUtil.java
+  framework/src/android/net/WebAddress.java                frameworks/base core/java/android/net/WebAddress.java
+  framework/src/android/graphics/PixelFormat.java          frameworks/base graphics/java/android/graphics/PixelFormat.java
+  framework/src/android/util/AtomicFile.java               frameworks/base core/java/android/util/AtomicFile.java
+  framework/src/android/util/Base64InputStream.java        frameworks/base core/java/android/util/Base64InputStream.java
+  framework/src/android/util/Base64OutputStream.java       frameworks/base core/java/android/util/Base64OutputStream.java
+  framework/src/android/util/JsonReader.java               frameworks/base core/java/android/util/JsonReader.java
+  framework/src/android/util/JsonWriter.java               frameworks/base core/java/android/util/JsonWriter.java
+  framework/src/android/util/JsonToken.java                frameworks/base core/java/android/util/JsonToken.java
+  framework/src/android/util/JsonScope.java                frameworks/base core/java/android/util/JsonScope.java
+  framework/src/android/util/MalformedJsonException.java   frameworks/base core/java/android/util/MalformedJsonException.java
+  framework/src/android/provider/DocumentsProvider.java    frameworks/base core/java/android/provider/DocumentsProvider.java
+  framework/src/android/app/ProgressDialog.java             frameworks/base core/java/android/app/ProgressDialog.java
+  framework/src/android/view/MenuItem.java                  frameworks/base core/java/android/view/MenuItem.java (default methods)
+  framework/src/javax/microedition/khronos/egl/GLImpl.java  frameworks/base opengl/java/javax/microedition/khronos/opengles/GL*.java (generated by tools/glgen from the method signatures)
+  framework/src/android/content/pm/{Signature,SigningInfo}.java  frameworks/base core/java/android/content/pm/
+  framework/src/android/graphics/drawable/{AnimatedRotateDrawable,RotateDrawable,LevelListDrawable}.java  frameworks/base graphics/java/android/graphics/drawable/
+  framework/src/android/view/WindowManager.java (LayoutParams.setSurfaceInsets)  frameworks/base core/java/android/view/WindowManager.java
+  framework/src/android/view/{ViewOverlay,ViewGroupOverlay}.java  frameworks/base core/java/android/view/
+  framework/src/android/view/{DragEvent,DisplayCutout,RoundedCorner,ContentInfo,ActionProvider}.java  frameworks/base core/java/android/view/
+  framework/src/android/app/AppComponentFactory.java  frameworks/base core/java/android/app/
+  framework/src/android/content/Intent.java (URI encoding and parsing)  frameworks/base core/java/android/content/
+  framework/src/android/graphics/ColorMatrix.java           frameworks/base libs/hwui/apex/java/android/graphics/ColorMatrix.java
+  framework/src/android/graphics/ColorMatrixColorFilter.java  frameworks/base graphics/java/android/graphics/ColorMatrixColorFilter.java
+  framework/src/android/app/NativeActivity.java             frameworks/base core/java/android/app/NativeActivity.java
+  framework/src/android/accessibilityservice/AccessibilityServiceInfo.java  frameworks/base core/java/android/accessibilityservice/AccessibilityServiceInfo.java
+  framework/src/android/graphics/{Gainmap,Movie,LightingColorFilter}.java, android/graphics/drawable/ColorStateListDrawable.java, android/graphics/pdf/PdfDocument.java  frameworks/base graphics/java/android/graphics/
+  framework/src/android/hardware/HardwareBuffer.java        frameworks/base core/java/android/hardware/HardwareBuffer.java
+  framework/src/android/util/Rational.java, android/os/ParcelUuid.java  frameworks/base core/java/android/{util,os}/
+  framework/src/android/app/LocaleConfig.java              frameworks/base core/java/android/app/LocaleConfig.java
+  framework/src/android/print/{PrintJob,PrintJobId,PrintJobInfo}.java  frameworks/base core/java/android/print/
+  framework/src/android/media/MediaMuxer.java               frameworks/base media/java/android/media/MediaMuxer.java
+  framework/src/android/renderscript/*.java (Intrinsics.java handwritten)  frameworks/base rs/java/android/renderscript/
+  framework/src/android/util/Half.java, libcore/util/FP16.java  frameworks/base core/java/android/util/Half.java, libcore luni/src/main/java/libcore/util/FP16.java
+  framework/src/android/location/{GpsStatus,GpsSatellite}.java  frameworks/base location/java/android/location/
+  framework/src/android/hardware/usb/{UsbDevice,UsbInterface,UsbEndpoint,UsbConfiguration,UsbAccessory}.java, android/hardware/Sensor.java  frameworks/base core/java/android/hardware/
+  framework/src/android/telephony/mbms/ServiceInfo.java     frameworks/base telephony/java/android/telephony/mbms/ServiceInfo.java
+  framework/src/android/view/accessibility/AccessibilityWindowInfo.java  frameworks/base core/java/android/view/accessibility/AccessibilityWindowInfo.java
+  framework/src/android/credentials/{Credential,CredentialOption,GetCredentialRequest,CreateCredentialRequest,GetCredentialResponse,CreateCredentialResponse,GetCredentialException,CreateCredentialException}.java  frameworks/base core/java/android/credentials/
+  framework/src/com/android/internal/util/Preconditions.java (added checks)  frameworks/base core/java/com/android/internal/util/Preconditions.java
+  framework/src/android/graphics/pdf/{LoadParams,RenderParams}.java  packages/providers/MediaProvider pdf/framework/java/android/graphics/pdf/
+  framework/src/android/view/SoundEffectConstants.java, android/app/{SearchableInfo,SharedElementCallback}.java (with core/java/android/transition/TransitionUtils.java), android/content/res/loader/{ResourcesLoader,ResourcesProvider}.java, android/widget/{TabHost,TabWidget,ShareActionProvider}.java  frameworks/base core/java/android/
+  framework/src/android/app/job/JobScheduler.java           frameworks/base apex/jobscheduler/framework/java/android/app/job/JobScheduler.java
+  framework/src/android/webkit/{FindAddress,JsResult,JsPromptResult,JsDialogHelper,SslErrorHandler,HttpAuthHandler,TracingConfig,WebMessage}.java  frameworks/base core/java/android/webkit/
+  framework/src/android/net/http/{SslError,SslCertificate}.java  frameworks/base core/java/android/net/http/
+  framework/src/android/telephony/{PhoneNumberUtils,JapanesePhoneNumberFormatter,TelephonyDisplayInfo,PhoneNumberFormattingTextWatcher}.java, TelephonyManager.java (network type names)  frameworks/base telephony/java/android/telephony/
+  framework/src/android/transition/{PathMotion,PatternPathMotion}.java  frameworks/base core/java/android/transition/
+  framework/src/android/provider/MediaStore.java (thumbnail and bitmap helpers)  packages/providers/MediaProvider apex/framework/java/android/provider/MediaStore.java
+  framework/res/overlay/values*/dimens.xml               device/google/atv overlay/TvFrameworkOverlay/res/values/dimens.xml (zero bar heights)
+  framework/src/android/print/{PrintAttributes,PageRange,PrintDocumentInfo,PrintDocumentAdapter}.java, android/print/pdf/PrintedPdfDocument.java  frameworks/base core/java/android/print/ (media-size labels from core/res/res/values/strings.xml)
+  framework/src/android/view/{ViewStructure,ActionMode,FrameMetrics,ScrollCaptureTarget,ScrollCaptureSession}.java, android/view/accessibility/CaptioningManager.java  frameworks/base core/java/android/view/
+  framework/src/android/media/{AudioDescriptor,AudioProfile,ExifInterface,ExifInterfaceUtils,MediaMetadataEditor,RemoteControlClient,RouteListingPreference,RoutingSessionInfo,ThumbnailUtils}.java, android/media/audiofx/DynamicsProcessing.java, android/media/MediaCodecInfo.java (PerformancePoint)  frameworks/base media/java/android/media/
+  framework/src/android/media/metrics/{BundleSession,EditingEndedEvent,EditingSession,Event,MediaItemInfo,NetworkEvent,PlaybackErrorEvent,PlaybackMetrics,PlaybackSession,PlaybackStateEvent,RecordingSession,TrackChangeEvent,TranscodingSession}.java  frameworks/base media/java/android/media/metrics/
+  framework/src/android/view/inputmethod/{HandwritingGesture,PreviewableHandwritingGesture,SelectGesture,SelectRangeGesture,DeleteGesture,DeleteRangeGesture,InsertGesture,InsertModeGesture,JoinOrSplitGesture,RemoveSpaceGesture,TextAttribute,TextAppearanceInfo,CompletionInfo,CorrectionInfo,TextSnapshot,InputBinding,InputMethodSubtype}.java  frameworks/base core/java/android/view/inputmethod/
+  framework/src/android/text/method/{HideReturnsTransformationMethod,DialerKeyListener,DateKeyListener,DateTimeKeyListener,TimeKeyListener,MultiTapKeyListener}.java  frameworks/base core/java/android/text/method/
+  framework/src/android/content/{ContentProviderOperation,ContentProviderResult,LocusId,MutableContextWrapper}.java  frameworks/base core/java/android/content/
+  framework/src/android/app/{RemoteAction,PictureInPictureParams,PictureInPictureUiState,DialogFragment}.java  frameworks/base core/java/android/app/
+  framework/src/android/graphics/Camera.java                Skia src/utils/SkCamera.cpp (BSD-3-Clause)
+  framework/src/android/text/{Annotation,BidiFormatter,SegmentFinder}.java, android/text/style/{ScaleXSpan,LocaleSpan,TtsSpan}.java, android/text/method/{ReplacementTransformationMethod,SingleLineTransformationMethod}.java  frameworks/base core/java/android/text/
+  framework/src/android/view/textclassifier/TextClassifier.java (default methods, EntityConfig)  frameworks/base core/java/android/view/textclassifier/
+  framework/src/android/telecom/Connection.java             frameworks/base telecomm/java/android/telecom/Connection.java
+  framework/src/android/telecom/PhoneAccount.java           frameworks/base telecomm/java/android/telecom/PhoneAccount.java
+  framework/src/android/telecom/PhoneAccountHandle.java     frameworks/base telecomm/java/android/telecom/PhoneAccountHandle.java
+  framework/src/android/telecom/CallAudioState.java         frameworks/base telecomm/java/android/telecom/CallAudioState.java
+  framework/src/android/telecom/DisconnectCause.java        frameworks/base telecomm/java/android/telecom/DisconnectCause.java
+  framework/src/android/graphics/BitmapRegionDecoder.java   frameworks/base graphics/java/android/graphics/BitmapRegionDecoder.java
+  framework/src/android/graphics/YuvImage.java              frameworks/base graphics/java/android/graphics/YuvImage.java
+  framework/src/android/security/KeyPairGeneratorSpec.java  frameworks/base keystore/java/android/security/KeyPairGeneratorSpec.java
+  framework/src/android/security/keystore/KeyInfo.java frameworks/base keystore/java/android/security/keystore/KeyInfo.java
+  framework/src/android/security/keystore/KeyProtection.java frameworks/base keystore/java/android/security/keystore/KeyProtection.java
+  framework/src/android/security/keystore/WrappedKeyEntry.java frameworks/base keystore/java/android/security/keystore/WrappedKeyEntry.java
+  framework/src/android/hardware/GeomagneticField.java      frameworks/base core/java/android/hardware/GeomagneticField.java
+  framework/src/android/service/chooser/ChooserTarget.java  frameworks/base core/java/android/service/chooser/ChooserTarget.java
+  framework/src/android/app/assist/AssistContent.java       frameworks/base core/java/android/app/assist/AssistContent.java
+  framework/src/android/widget/TextSwitcher.java            frameworks/base core/java/android/widget/TextSwitcher.java
+  framework/src/android/widget/Chronometer.java             frameworks/base core/java/android/widget/Chronometer.java
+  framework/src/android/transition/Scene.java               frameworks/base core/java/android/transition/Scene.java
+  framework/src/android/transition/TransitionInflater.java  frameworks/base core/java/android/transition/TransitionInflater.java
+  framework/src/android/transition/ArcMotion.java           frameworks/base core/java/android/transition/ArcMotion.java
+  framework/src/android/os/MemoryFile.java                  frameworks/base core/java/android/os/MemoryFile.java
+  framework/src/android/os/health/HealthStats.java          frameworks/base core/java/android/os/health/HealthStats.java
+  framework/src/android/os/health/TimerStat.java            frameworks/base core/java/android/os/health/TimerStat.java
+  framework/src/android/bluetooth/BluetoothGattCharacteristic.java  packages/modules/Bluetooth framework/java/android/bluetooth/BluetoothGattCharacteristic.java
+  framework/src/android/bluetooth/BluetoothGattDescriptor.java  packages/modules/Bluetooth framework/java/android/bluetooth/BluetoothGattDescriptor.java
+  framework/src/android/bluetooth/BluetoothGattService.java packages/modules/Bluetooth framework/java/android/bluetooth/BluetoothGattService.java
+  framework/src/android/bluetooth/le/ScanSettings.java      packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanSettings.java
+  framework/src/android/bluetooth/le/ScanFilter.java        packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanFilter.java
+  framework/src/android/bluetooth/le/ScanResult.java        packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanResult.java
+  framework/src/android/bluetooth/le/ScanRecord.java        packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanRecord.java
+  framework/src/android/bluetooth/le/AdvertiseData.java     packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseData.java
+  framework/src/android/bluetooth/le/AdvertiseSettings.java packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseSettings.java
+  framework/src/android/bluetooth/le/ScanCallback.java      packages/modules/Bluetooth framework/java/android/bluetooth/le/ScanCallback.java
+  framework/src/android/bluetooth/le/AdvertiseCallback.java packages/modules/Bluetooth framework/java/android/bluetooth/le/AdvertiseCallback.java
+  framework/src/android/bluetooth/le/BluetoothLeUtils.java  packages/modules/Bluetooth framework/java/android/bluetooth/le/BluetoothLeUtils.java (+ BluetoothUuid.parseUuidFrom)
+  framework/src/android/text/DynamicLayout.java             frameworks/base core/java/android/text/DynamicLayout.java
+  framework/src/droiduin/view/DecorView.java                frameworks/base core/java/com/android/internal/policy/DecorView.java (onMeasure, onLayout, onApplyWindowInsets, action modes)
+  framework/src/android/widget/{Toolbar,ActionMenuView,ActionMenuPresenter,RtlSpacingHelper}.java  frameworks/base core/java/android/widget/
+  framework/src/com/android/internal/view/menu/{ActionMenuItemView,BaseMenuPresenter}.java  frameworks/base core/java/com/android/internal/view/menu/
+  framework/src/com/android/internal/view/ActionBarPolicy.java  frameworks/base core/java/com/android/internal/view/ActionBarPolicy.java
+  framework/src/android/widget/{AbsListView,ListView,GridView,FastScroller,EdgeEffect,DifferentialMotionFlingHelper,TwoLineListItem}.java  frameworks/base core/java/android/widget/
+  framework/src/android/widget/StretchEffect.java           frameworks/base libs/hwui/effects/StretchEffect.cpp, StretchEffect.h
+  framework/src/com/android/internal/widget/{ActionBarOverlayLayout,ActionBarContainer,ActionBarContextView,AbsActionBarView,DecorContentParent,DecorToolbar,ToolbarWidgetWrapper,ScrollingTabContainerView}.java  frameworks/base core/java/com/android/internal/widget/
+  framework/src/com/android/internal/app/{WindowDecorActionBar,ToolbarActionBar,NavItemSelectedListener}.java  frameworks/base core/java/com/android/internal/app/
+  framework/src/com/android/internal/view/menu/ActionMenuItem.java  frameworks/base core/java/com/android/internal/view/menu/ActionMenuItem.java
+  framework/src/android/view/WindowCallbackWrapper.java     frameworks/base core/java/android/view/WindowCallbackWrapper.java
+  framework/src/android/view/ScrollabilityCache.java        frameworks/base core/java/android/view/View.java (ScrollabilityCache)
+  framework/src/android/widget/ScrollBarDrawable.java       frameworks/base core/java/android/widget/ScrollBarDrawable.java (+ ScrollBarUtils)
+  framework/src/droiduin/graphics/ShadowLight.java          frameworks/base core/java/android/view/ThreadedRenderer.java (setLightCenter)
+  crates/droiduin/src/natives/graphics/replay/nodes.rs      frameworks/base libs/hwui/pipeline/skia/ReorderBarrierDrawables.cpp, RenderNodeDrawable.cpp (shadow grouping, projection)
+  framework/src/dalvik/system/ZipPathValidator.java         libcore dalvik/src/main/java/dalvik/system/ZipPathValidator.java
+  framework/src/com/android/internal/os/SafeZipPathValidatorCallback.java  frameworks/base core/java/com/android/internal/os/SafeZipPathValidatorCallback.java
+  framework/src/android/net/nsd/NsdManager.java             packages/modules/Connectivity framework-t/src/android/net/nsd/NsdManager.java
+  framework/src/android/view/ViewLocationHolder.java       frameworks/base core/java/android/view/ViewGroup.java (ViewLocationHolder)
+  framework/src/android/widget/ToastPresenter.java          frameworks/base core/java/android/widget/ToastPresenter.java
+  framework/src/android/widget/SystemUIToast.java           frameworks/base packages/SystemUI/src/com/android/systemui/toast/ (SystemUIToast, ToastUI, ToastDefaultAnimation)
+  framework/src/android/widget/Toast.java                   frameworks/base core/java/android/widget/Toast.java; services/core/java/com/android/server/notification/NotificationManagerService.java (toast queue)
+  framework/src/android/graphics/text/LineBreaker.java      frameworks/base graphics/java/android/graphics/text/LineBreaker.java; frameworks/minikin libs/minikin/ GreedyLineBreaker.cpp, OptimalLineBreaker.cpp, LineBreakerUtil.h, MeasuredText.cpp, Hyphenator.cpp; frameworks/base libs/hwui/jni/text/AndroidLineBreakerHelper.h
+  crates/droiduin/src/natives/graphics/text/word_breaker.rs frameworks/minikin libs/minikin/ WordBreaker.cpp, LineBreakerUtil.h, Locale.cpp, LocaleListCache.cpp
+  crates/droiduin/src/natives/graphics/text/hyphenator.rs   frameworks/minikin rust/hyphenator.rs, libs/minikin/HyphenatorMap.cpp, LineBreakerUtil.cpp; frameworks/base core/jni/android_text_Hyphenator.cpp
+  framework/src/android/content/res/StringBlock.java       frameworks/base core/java/android/content/res/StringBlock.java (applyStyles)
+  crates/system/src/permissions.rs                          frameworks/base services/core/java/com/android/server/pm/permission/PermissionManagerServiceImpl.java (grant rules, reimplemented)
+  framework/src/android/security/net/config/*.java         frameworks/base core/java/android/security/net/config/
+  framework/src/android/security/NetworkSecurityPolicy.java frameworks/base core/java/android/security/NetworkSecurityPolicy.java
+  framework/src/libcore/net/NetworkSecurityPolicy.java      libcore luni/src/main/java/libcore/net/NetworkSecurityPolicy.java
+  framework/src/com/android/org/conscrypt/TrustedCertificateIndex.java  external/conscrypt common/src/main/java/org/conscrypt/TrustedCertificateIndex.java
+  framework/src/com/android/okhttp/internal/tls/OkHostnameVerifier.java  external/okhttp repackaged/okhttp/src/main/java/com/android/okhttp/internal/tls/OkHostnameVerifier.java
+  framework/src/android/widget/{Editor,EditorTouchState,SelectionActionModeHelper}.java  frameworks/base core/java/android/widget/ (Editor: cursor, selection and insertion)
+  framework/src/android/text/method/WordIterator.java       frameworks/base core/java/android/text/method/WordIterator.java
+  framework/src/com/android/internal/view/{FloatingActionMode,StandaloneActionMode}.java  frameworks/base core/java/com/android/internal/view/
+  framework/src/com/android/internal/widget/floatingtoolbar/{FloatingToolbar,LocalFloatingToolbarPopup}.java  frameworks/base core/java/com/android/internal/widget/floatingtoolbar/
+  framework/src/android/text/StaticLayout.java              frameworks/base core/java/android/text/StaticLayout.java (generate, out)
+  framework/src/android/text/AndroidCharacter.java          frameworks/base core/java/android/text/AndroidCharacter.java
+  framework/src/android/widget/VideoView.java               frameworks/base core/java/android/widget/VideoView.java
+  framework/src/android/net/nsd/NsdServiceInfo.java         packages/modules/Connectivity framework-t/src/android/net/nsd/NsdServiceInfo.java
+  framework/src/android/accounts/AuthenticatorDescription.java frameworks/base core/java/android/accounts/AuthenticatorDescription.java
+  framework/src/android/provider/SearchRecentSuggestions.java frameworks/base core/java/android/provider/SearchRecentSuggestions.java
+  framework/src/android/provider/{SearchIndexableData,SearchIndexableResource,SearchIndexablesContract,SearchIndexablesProvider}.java  frameworks/base core/java/android/provider/
+  framework/src/android/os/AndroidIds.java (names and numbers)  system/core libcutils/include/private/android_filesystem_config.h, bionic libc/bionic/grp_pwd.cpp
+  framework/src/android/content/SearchRecentSuggestionsProvider.java frameworks/base core/java/android/content/SearchRecentSuggestionsProvider.java
+  framework/src/android/app/{SearchableInfo,SharedElementCallback}.java  frameworks/base core/java/android/app/
+  framework/src/android/appwidget/{AppWidgetProvider,AppWidgetProviderInfo}.java  frameworks/base core/java/android/appwidget/
+  framework/src/android/content/res/loader/{ResourcesLoader,ResourcesProvider}.java  frameworks/base core/java/android/content/res/loader/
+  framework/src/android/graphics/StretchEffect.java         frameworks/base libs/hwui/effects/StretchEffect.cpp, StretchEffect.h
+  framework/src/android/graphics/pdf/PdfDocument.java       frameworks/base graphics/java/android/graphics/pdf/PdfDocument.java
+  framework/src/android/print/pdf/PrintedPdfDocument.java   frameworks/base core/java/android/print/pdf/PrintedPdfDocument.java
+  framework/src/android/hardware/Sensor.java                frameworks/base core/java/android/hardware/Sensor.java
+  framework/src/android/hardware/SensorEvent.java           frameworks/base core/java/android/hardware/SensorEvent.java
+  framework/src/android/media/MediaCodecInfo.java (VideoCapabilities.PerformancePoint)  frameworks/base media/java/android/media/MediaCodecInfo.java
+  framework/src/android/media/audiofx/DynamicsProcessing.java (configuration value classes)  frameworks/base media/java/android/media/audiofx/DynamicsProcessing.java
+  framework/src/android/os/ParcelUuid.java                  frameworks/base core/java/android/os/ParcelUuid.java
+  framework/src/android/text/method/{ReplacementTransformationMethod,SingleLineTransformationMethod}.java  frameworks/base core/java/android/text/method/
+  framework/src/android/text/style/{LineBackgroundSpan,LineHeightSpan,LocaleSpan,ScaleXSpan,TabStopSpan,TtsSpan}.java  frameworks/base core/java/android/text/style/
+  framework/src/android/text/util/Linkify.java              frameworks/base core/java/android/text/util/Linkify.java
+  framework/src/android/util/Patterns.java                  frameworks/base core/java/android/util/Patterns.java
+  framework/src/android/view/{PointerIcon,ScaleGestureDetector,ViewOutlineProvider}.java  frameworks/base core/java/android/view/
+  framework/src/android/view/accessibility/CaptioningManager.java  frameworks/base core/java/android/view/accessibility/CaptioningManager.java
+  framework/src/android/widget/{ShareActionProvider,TabHost,TabWidget}.java  frameworks/base core/java/android/widget/
+  framework/src/droiduin/view/EditableInputConnection.java  frameworks/base core/java/com/android/internal/inputmethod/EditableInputConnection.java
+  framework/src/libcore/util/FP16.java                      libcore luni/src/main/java/libcore/util/FP16.java
+  crates/droiduin/src/natives/resources/style.rs            frameworks/base libs/androidfw AssetManager2.cpp, AttributeResolution.cpp (theme and
+                                                            attribute resolution, reimplemented in Rust)
+  crates/droiduin/src/natives/gl/gles.rs                    frameworks/base opengl/java/android/opengl/GLES*.java (JNI stubs generated by
+                                                            tools/glgen from the method signatures)
+
+framework.jar also contains classes generated by crates/apigen from AOSP's public API
+files (frameworks/base core/api/current.txt and the other current.txt files listed in
+framework/build.sh, android-15.0.0_r36), and framework-res.apk is built by
+framework/res/build.sh from AOSP frameworks/base core/res at android-15.0.0_r36
+(Android's system resources), with framework/res/overlay applied.
+
+Fonts fetched at build time by framework/fonts/build.sh (not committed) are the font files
+AOSP's frameworks/base/data/fonts/fonts.xml names at android-15.0.0_r36: Roboto (Apache-2.0,
+external/roboto-fonts), Droid Sans Mono (Apache-2.0, frameworks/base/data/fonts), Cutive Mono,
+Dancing Script, Carrois Gothic SC and Source Sans Pro (OFL-1.1) and Coming Soon (Apache-2.0)
+from external/google-fonts, and Noto Serif, the Noto script fonts, Noto Sans CJK, Noto Sans
+Symbols and Noto Color Emoji (OFL-1.1; the emoji also under the Unicode license) from
+external/noto-fonts. Their NOTICE and LICENSE files are fetched alongside them and must ship
+with any distribution that includes the fonts.
+
+Hyphenation patterns fetched at build time by framework/fonts/build.sh (not committed) come from
+AOSP's external/hyphenation-patterns at android-15.0.0_r36, compiled with Minikin's
+tools/mk_hyb_file.py (Apache-2.0): MIT (most TeX patterns, af, cs), BSD (nl, pt), the Unicode
+license (en-gb, eu, hr), the Unlicense (gl) and other permissive notices (en-us, nb, nn, und-ethi,
+mul-ethi). Each pattern's license file is fetched alongside it and must ship with it. The LGPL and
+MPL patterns (hu, hy, lv, ru, sv) are not bundled.
+
+crates/droiduin/src/ndk/shim/sync.rs reimplements AOSP's libsync (system/core/libsync/sync.c,
+include/android/sync.h at android-15.0.0_r36) in Rust.
+
+The fonts.xml installed with the fonts (apps' /system/etc/fonts.xml) is generated at build time
+from AOSP's frameworks/base/data/fonts/fonts.xml at android-15.0.0_r36, keeping only the bundled
+fonts.
+
+crates/droiduin/src/natives/graphics/text/families.rs is generated from AOSP's fonts.xml; its
+spacing and itemization rules follow Minikin (frameworks/minikin LayoutCore.cpp, Layout.cpp,
+FontFeatureUtils.cpp, LetterSpacingUtils.h), reimplemented in Rust. Paint.RunInfo and
+TextLine's run flags are derived from AOSP's Paint.java and TextLine.java.
+
+The droiduin binary includes data bundled by hayro (PDF rendering): the standard PDF fonts
+from Foxit, distributed with PDFium (BSD-3-Clause, Copyright 2014 PDFium Authors), and
+Adobe's predefined CMap resources (BSD-3-Clause, Copyright 1990-2023 Adobe). Redistribution
+and use in source and binary forms, with or without modification, are permitted provided
+that the conditions of the BSD 3-Clause License are met: redistributions of source code
+retain this notice, the list of conditions and the disclaimer; redistributions in binary
+form reproduce them in the documentation or other materials provided with the
+distribution; neither the name of the copyright holder nor the names of its contributors
+may be used to endorse or promote products derived from this software without specific
+prior written permission. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+This product includes data from the Unicode Common Locale Data Repository (CLDR 46,
+https://cldr.unicode.org), licensed under the Unicode License v3: list patterns in
+framework/src/android/icu/text/ListPatterns.java, relative time patterns in
+framework/src/android/icu/text/RelativeTimePatterns.java and number symbol tables in
+framework/src/android/icu/text/DecimalFormatSymbols.java, and index exemplar characters
+(via AOSP external/icu icu4c/source/data/locales @ android-15.0.0_r36) in
+framework/src/android/icu/text/AlphabeticIndex.java; and Unicode Character Database
+data (BidiMirroring.txt, Unicode 15.1) in framework/src/android/text/AndroidCharacter.java,
+under the same license. Copyright © 1991-2024 Unicode,
+Inc. Permission is hereby granted, free of charge, to any person obtaining a copy of data
+files and any associated documentation to deal in the data files without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+and/or sell copies, provided that this copyright and permission notice appear with all
+copies. THE DATA FILES ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+This product includes software derived from Material Color Utilities
+(https://github.com/material-foundation/material-color-utilities), licensed under the
+Apache License, Version 2.0:
+
+  crates/settings/src/palette/{hct,solver,mod}.rs   (mod.rs also follows AOSP frameworks/libs/systemui monet ColorScheme/TonalPalette)
+  crates/settings/src/palette/{contrast,dynamic,roles}.rs   Material Color Utilities as shipped in AOSP external/libmonet, plus
+                                                            AOSP frameworks/libs/systemui monet DynamicColors/CustomDynamicColors and
+                                                            ThemeOverlayController (android-15.0.0_r36)
+
+This product includes Rust bindings generated from the Chromium Embedded Framework
+(CEF) C API headers (https://bitbucket.org/chromiumembedded/cef), Copyright (c)
+Marshall A. Greenblatt, licensed under the BSD 3-Clause License; the generated file
+carries the original license header:
+
+  crates/webview/src/cef/sys.rs         CEF include/capi (Stable API 15800)
+
+This product includes software derived from misaki (https://github.com/hexgrad/misaki),
+Copyright hexgrad, licensed under the Apache License, Version 2.0: English
+grapheme-to-phoneme rules and phoneme conventions from misaki/en.py:
+
+  crates/speech/src/engine/kokoro/text/g2p.rs       misaki/en.py (stress, suffix and function-word rules)
+  crates/speech/src/engine/kokoro/text/lexicon.rs   misaki/en.py (ARPAbet to misaki phonemes, parts)
+
+The test app tests/apks/gmsclient reproduces interface definitions from microG GmsCore
+(Copyright microG Project Team, Apache-2.0), v0.3.18.252432:
+  tests/apks/gmsclient/aidl/com/google/android/gms/common/internal/{IGmsServiceBroker,IGmsCallbacks}.aidl
+                                                    play-services-basement/src/main/aidl/com/google/android/gms/common/internal/ (parts)
+  tests/apks/gmsclient/aidl/com/google/android/gms/common/internal/ConnectionInfo.aidl
+  tests/apks/gmsclient/aidl/com/google/android/gms/location/{ILocationListener,LocationRequest,LocationSettingsRequest,LocationSettingsResult}.aidl
+  tests/apks/gmsclient/aidl/com/google/android/gms/location/internal/{IGoogleLocationManagerService,ISettingsCallbacks}.aidl
+                                                    play-services-basement and play-services-location (parts)
+  tests/apks/gmsclient/src/com/google/android/gms/common/internal/{GetServiceRequest,ConnectionInfo}.java
+  tests/apks/gmsclient/src/com/google/android/gms/location/{LocationRequest,LocationSettingsRequest,LocationSettingsResult}.java
+                                                    the field layouts of microG's classes of these names
+
+The test app tests/apks/integrity reproduces interface definitions from microG GmsCore
+(Copyright microG Project Team, Apache-2.0), v0.3.18.252432:
+  tests/apks/integrity/aidl/com/google/android/play/core/integrity/protocol/{IExpressIntegrityService,IExpressIntegrityServiceCallback}.aidl
+                                                    vending-app/src/main/aidl/com/google/android/play/core/integrity/protocol/ (IExpressIntegrityService trimmed for the client: its IRequestDialogCallback import and the requestAndShowDialog transaction dropped; the wire codes of the two kept transactions unchanged)
+
+framework/src/droiduin/security/BcProvider.java is derived from AOSP external/bouncycastle
+repackaged/bcprov/src/main/java/com/android/org/bouncycastle/jcajce/provider/keystore/bc/BcKeyStoreSpi.java
+@ android-15.0.0_r36, Copyright (c) 2000-2021 The Legion of the Bouncy Castle Inc., MIT License
+(the file carries the license text).
+
+framework/src/droiduin/security/BcPbe.java is derived from AOSP external/bouncycastle
+repackaged/bcprov/src/main/java/com/android/org/bouncycastle/ jcajce/provider/symmetric/util/
+{BaseBlockCipher,BCPBEKey,PBESecretKeyFactory}.java, jcajce/provider/symmetric/{PBEPBKDF2,PBEPKCS12}.java
+and crypto/generators/OpenSSLPBEParametersGenerator.java @ android-15.0.0_r36, Copyright (c) 2000-2021
+The Legion of the Bouncy Castle Inc., MIT License (the file carries the license text).
+
+framework/src/android/icu/impl/PatternProps.java and framework/src/android/icu/text/{MessageFormat,
+MessagePattern,PluralFormat,PluralRules,SelectFormat}.java are derived from AOSP external/icu
+android_icu4j/src/main/java/android/icu, and framework/src/android/icu/text/PluralRulesData.java is
+data generated by framework/icu-plurals.py from its icu4c/source/data/misc/plurals.txt, all at
+android-15.0.0_r36 (Copyright Unicode, Inc. and others, Unicode License V3; portions Copyright
+International Business Machines Corporation and others).
+
+framework/src/android/icu/util/SystemZones.java is data generated by framework/icu-zones.py from AOSP
+external/icu icu4c/source/data/misc/zoneinfo64.txt and timezoneTypes.txt @ android-15.0.0_r36
+(Copyright Unicode, Inc. and others, Unicode License V3). framework/src/android/icu/util/ZoneMeta.java
+and the zone lookups in TimeZone.java follow ICU4J's TimeZone and ZoneMeta (Unicode License V3).
+
+Calendar Storage, derived from AOSP @ android-15.0.0_r36 (Apache-2.0):
+  framework/calendar-provider/AndroidManifest.xml, res/values*/strings.xml, res/drawable-*/app_icon.png
+                                         packages/providers/CalendarProvider
+  framework/calendar-provider/src/com/android/providers/calendar/{CalendarAlarmManager,CalendarCache,
+    CalendarDatabaseHelper,CalendarInstancesHelper,CalendarProvider2,CalendarProviderBroadcastReceiver,
+    CalendarProviderJobService,CalendarReceiver,MetaData,QueryParameterUtils,SQLiteContentProvider}.java
+                                         packages/providers/CalendarProvider src/com/android/providers/calendar/
+  framework/calendar-provider/src/com/android/calendarcommon2/{DateException,Duration,EventRecurrence,
+    RecurrenceProcessor,RecurrenceSet,Time}.java
+                                         frameworks/opt/calendar src/com/android/calendarcommon2/
+  framework/android-common/src/com/android/common/content/SyncStateContentProviderHelper.java
+                                         frameworks/ex common/java/com/android/common/content/
+  framework/src/android/provider/CalendarContract.java, framework/src/android/content/Entity.java,
+  framework/src/android/content/CursorEntityIterator.java, framework/src/android/util/TimeUtils.java (isTimeBetween)
+                                         frameworks/base core/java/
+
+Contacts Storage, derived from AOSP @ android-15.0.0_r36 (Apache-2.0):
+  framework/contacts-provider/AndroidManifest.xml, res/values*/strings.xml
+                                         packages/providers/ContactsProvider
+  framework/contacts-provider/src/com/android/providers/contacts/**/*.java (except flags/Flags.java
+    and LabelIndex.java, Droiduin's own)
+                                         packages/providers/ContactsProvider src/com/android/providers/contacts/
+  framework/contacts-provider/src/com/google/android/collect/{Lists,Maps,Sets}.java,
+  framework/contacts-provider/src/com/android/internal/util/ProviderAccessStats.java
+                                         frameworks/base core/java/
+  framework/android-common/src/com/android/common/{content/ProjectionMap,io/MoreCloseables}.java
+                                         frameworks/ex common/java/com/android/common/
+  framework/src/android/provider/{ContactsContract,CallLog,VoicemailContract}.java,
+  framework/src/android/text/util/{Rfc822Token,Rfc822Tokenizer}.java,
+  framework/src/android/content/OperationApplicationException.java
+                                         frameworks/base core/java/
+  crates/droiduin/src/natives/sqlite/phone_numbers.rs
+                                         external/sqlite android/{PhoneNumberUtils,OldPhoneNumberUtils}.cpp,
+                                         android/sqlite3_android.cpp
+
+The Droiduin logo's mascot (assets/logo-mascot*.svg, assets/full-logo-*, assets/icon.svg)
+is modified from the Android robot. The Android robot is reproduced or modified from
+work created and shared by Google and used according to terms described in the
+Creative Commons 3.0 Attribution License
+(https://creativecommons.org/licenses/by/3.0/).
+
+Droiduin's release packages (packaging/) also include:
+- a Java runtime, a jlink image of Eclipse Temurin (https://adoptium.net), licensed
+  under the GNU General Public License, version 2, with the Classpath Exception. Its
+  license files are in the runtime's legal/ directory (/usr/lib/droiduin/jre/legal), and
+  its SOURCE file names where to get its source code (packaging/versions.sh pins it);
+- the Rust crates linked into its binaries, Skia and the libraries in its prebuilt
+  binary, fonts, hyphenation patterns and other data, under their own licenses (MIT,
+  Apache-2.0, BSD, OFL, Unicode and others), with their license texts and notices in
+  THIRD-PARTY-NOTICES (/usr/share/doc/droiduin/, and /usr/share/licenses/droiduin/ on
+  Arch), written by packaging/third-party.sh.
