@@ -38,12 +38,39 @@ struct DuState {
     mulai: Option<Instant>,
     frame_terakhir: Mutex<(u64, Instant, u64)>, // mtime ms, kapan disajikan, hitungan
 }
+#[derive(Clone)]
+struct DeltaState {
+    fase: String, // diam|memeriksa|mengunduh|memverifikasi|menerapkan|selesai|gagal|rollback
+    persen: f64,
+    byte_diunduh: u64,
+    total_unduh: u64,
+    pesan: String,
+    error: Option<String>,
+    versi_baru: Option<String>,
+    perlu_restart: bool,
+    diterapkan: Vec<String>,
+    di_stage: Vec<String>,
+}
+impl Default for DeltaState {
+    fn default() -> Self {
+        DeltaState { fase: "diam".into(), persen: 0.0, byte_diunduh: 0,
+            total_unduh: 0, pesan: "belum ada update delta berjalan".into(),
+            error: None, versi_baru: None, perlu_restart: false,
+            diterapkan: vec![], di_stage: vec![] }
+    }
+}
 struct App {
     root: PathBuf,
     data: PathBuf,
     port: u16,
-    sidecar_port: u16,
+    // Port dasar sidecar (default 18787); port aktif bisa bergeser
+    // 18787..=18796 bila dasar diduduki sisa proses lama/aplikasi lain.
+    sidecar_base_port: u16,
+    sidecar_port: Mutex<u16>,
     sidecar: Mutex<Option<Child>>,
+    sidecar_eksternal: Mutex<bool>, // sidecar lama sehat yang dipakai ulang
+    sidecar_lock: Mutex<()>,
+    delta: Mutex<DeltaState>,
     td: Mutex<TdState>,
     du: Mutex<DuState>,
     ram_cache: Mutex<(i64, String)>, // alokasiMiB, mode (cermin state sidecar)
@@ -504,12 +531,26 @@ fn jaringan_lokal(app: &App) -> Value {
         {"nama":"tinycore","alamat":"127.0.0.1","peran":"ringan"},
         {"nama":"android","alamat":"127.0.0.1","peran":"apk"}])
 }
+fn sidecar_port_aktif(app: &App) -> u16 { *app.sidecar_port.lock().unwrap() }
 fn sidecar_running(app: &App) -> bool {
-    let mut g = app.sidecar.lock().unwrap();
-    match g.as_mut() {
-        Some(c) => match c.try_wait() { Ok(None) => true, _ => { *g = None; false } },
-        None => false,
+    {
+        let mut g = app.sidecar.lock().unwrap();
+        match g.as_mut() {
+            Some(c) => match c.try_wait() {
+                Ok(None) => return true,
+                _ => { *g = None; }
+            },
+            None => {}
+        }
     }
+    // Sidecar lama (proses AsterOS sebelumnya) yang masih sehat dipakai
+    // ulang; bila sudah mati, tandai tidak eksternal lagi supaya
+    // ensure_sidecar menyalakan yang baru (watchdog).
+    if *app.sidecar_eksternal.lock().unwrap() {
+        if backend_health_ok(sidecar_port_aktif(app)) { return true; }
+        *app.sidecar_eksternal.lock().unwrap() = false;
+    }
+    false
 }
 fn status(app: &App) -> Value {
     let (alokasi, mode) = app.ram_cache.lock().unwrap().clone();
@@ -528,7 +569,7 @@ fn status(app: &App) -> Value {
         "ram": {"alokasiMiB": alokasi, "mode": mode, "langkahMiB": RAM_STEPS, "endpoint": "/api/ram/adaptive"},
         "bootMs": Value::Null, "ramGuestMB": Value::Null,
         "catatanMetrik": "bootMs/RAM guest asli di /api/monitor?guest=1, bukan angka historis",
-        "terminal": {"asli":true,"pty":true,"vmHidup":vm_hidup,"container":CONTAINERS,
+        "terminal": {"asli":true,"pty":true,"vmHidup":vm_hidup,"sidecarPort":sidecar_port_aktif(app),"sidecarPortDasar":app.sidecar_base_port,"container":CONTAINERS,
             "timeoutDetik":20,"catatan":"Sesi PTY persisten per container: cd/variabel bertahan. VM unkernel jalan di sidecar Node yang dinyalakan saat dibutuhkan."},
         "filesystem": {"persisten":true,"folder":"data/","maksBerkasKB":FILE_MAX/1024,
             "mountGuest":"/mnt/aster (di tiap container Linux), /sdcard/Computer (Tinydroid)",
@@ -728,9 +769,24 @@ fn td_bases(app: &App) -> Vec<PathBuf> {
     let mut tambah = |bases: &mut Vec<PathBuf>, p: PathBuf| {
         if !p.as_os_str().is_empty() && !bases.contains(&p) { bases.push(p); }
     };
+    // Payload installer all-in-one didahulukan: di sanalah
+    // asteros-tinydroid-0.11.1.tar.gz berada (ASTER_PAYLOAD_DIR dari
+    // host/launcher). Tanpa ini status bilang "biner tidak ditemukan"
+    // padahal paketnya terbundel di laptop user.
+    if let Ok(v) = std::env::var("ASTER_PAYLOAD_DIR") {
+        if !v.trim().is_empty() {
+            tambah(&mut bases, PathBuf::from(&v));
+            if let Some(parent) = PathBuf::from(&v).parent() {
+                tambah(&mut bases, parent.to_path_buf());
+            }
+        }
+    }
     for k in ["ASTER_HOME", "ASTER_PACKAGES_DIR"] {
         if let Ok(v) = std::env::var(k) {
-            if !v.trim().is_empty() { tambah(&mut bases, PathBuf::from(v)); }
+            if !v.trim().is_empty() {
+                tambah(&mut bases, PathBuf::from(&v).join("payload"));
+                tambah(&mut bases, PathBuf::from(v));
+            }
         }
     }
     tambah(&mut bases, app.data.clone());
@@ -865,7 +921,8 @@ fn td_tarball_candidates(app: &App) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = vec![];
     let mut dirs: Vec<PathBuf> = vec![];
     for base in td_bases(app) {
-        for sub in ["", "packages", "data/packages", "updates", "data/updates",
+        for sub in ["", "payload", "payload/payload", "../payload",
+                    "packages", "data/packages", "updates", "data/updates",
                     "Unduhan", "data/Unduhan", "installer/dist",
                     "runtime/packages", "AsterOS-data/data/packages"] {
             let d = if sub.is_empty() { base.clone() } else { base.join(sub) };
@@ -877,11 +934,15 @@ fn td_tarball_candidates(app: &App) -> Vec<PathBuf> {
         for e in rd.flatten().take(300) {
             let nama = e.file_name().to_string_lossy().to_lowercase();
             // Hanya paket 0.11.1 (Apache) atau paket manual tanpa versi
-            // jelas; bundel lama asteros-tinydroid-*.tar.gz (0.11.5
-            // PolyForm) sengaja tidak dipasang otomatis.
+            // jelas; bundel lama 0.11.4/0.11.5 (PolyForm) sengaja tidak
+            // dipasang otomatis. PERHATIAN bug v0.1.3: payload all-in-one
+            // bernama asteros-tinydroid-0.11.1.tar.gz — aturan lama
+            // (asteros-tinydroid tanpa "v0.1.2" = lama) menyaringnya,
+            // jadi biner "tidak ditemukan" padahal terbundel.
             let versi_lama = nama.contains("0.11.4") || nama.contains("0.11.5")
                 || (nama.starts_with("asteros-tinydroid")
-                    && !nama.contains("v0.1.2"));
+                    && !nama.contains("v0.1.2")
+                    && !nama.contains("0.11.1"));
             if nama.contains("tinydroid") && !versi_lama
                 && (nama.ends_with(".tar.gz") || nama.ends_with(".tgz")
                     || nama.ends_with(".tar.xz") || nama.ends_with(".zip"))
@@ -895,6 +956,7 @@ fn td_tarball_candidates(app: &App) -> Vec<PathBuf> {
         let resmi = p.file_name()
             .map(|n| { let n = n.to_string_lossy();
                 n.contains("asteros-tinydroid-v0.1.2")
+                    || n.contains("asteros-tinydroid-0.11.1")
                     || n.contains("tinydroid-v0.11.1") })
             .unwrap_or(false);
         let mtime = std::fs::metadata(p).and_then(|m| m.modified())
@@ -1182,6 +1244,34 @@ fn ekstrak_tinydroid_paket(app: &App, paket: &Path) -> Result<PathBuf, String> {
     } else {
         std::fs::rename(&sumber, &tujuan)
     };
+    // LICENSE/NOTICE/ASTEROS-BUNDEL bisa di akar paket, bukan di folder
+    // biner (sumber): salin dari sisa temp sebelum temp dibuang, supaya
+    // tidak perlu unduh lisensi (payload lokal harus bisa offline).
+    if pindah.is_ok() {
+        for nama in ["LICENSE.txt", "NOTICE.txt", "ASTEROS-BUNDEL.txt",
+                     "LICENSE-TINYDROID.txt", "NOTICE-TINYDROID.txt"] {
+            let asal = temp.join(nama);
+            let nama_tujuan = nama.replace("-TINYDROID", "");
+            if asal.is_file() && !tujuan.join(&nama_tujuan).exists() {
+                let _ = std::fs::copy(&asal, tujuan.join(&nama_tujuan));
+            }
+        }
+        // Lisensi juga bisa berdampingan dengan paket di payload
+        // (payload/licenses/LICENSE-TINYDROID.txt).
+        if let Some(induk) = paket.parent() {
+            for (asal_nama, tujuan_nama) in [
+                ("licenses/LICENSE-TINYDROID.txt", "LICENSE.txt"),
+                ("licenses/NOTICE-TINYDROID.txt", "NOTICE.txt"),
+                ("LICENSE-TINYDROID.txt", "LICENSE.txt"),
+                ("NOTICE-TINYDROID.txt", "NOTICE.txt"),
+            ] {
+                let asal = induk.join(asal_nama);
+                if asal.is_file() && !tujuan.join(tujuan_nama).exists() {
+                    let _ = std::fs::copy(&asal, tujuan.join(tujuan_nama));
+                }
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&temp);
     pindah.map_err(|e| format!("gagal memindah hasil ekstrak ke {}: {}",
         tujuan.display(), e))?;
@@ -1209,31 +1299,38 @@ fn find_tinydroid(app: &App) -> Option<PathBuf> {
     // tapi belum terekstrak: pasang otomatis sekali, bukan menyuruh user
     // ekstrak manual. Kegagalan dicatat di penanda agar status berikutnya
     // tidak mengulang ekstrak yang sama terus-menerus.
+    // Coba semua kandidat (payload lokal dulu — urutan td_bases):
+    // satu paket rusak tidak boleh menutupi paket payload yang sehat.
     let tarballs = td_tarball_candidates(app);
-    let tarball = tarballs.first()?;
+    if tarballs.is_empty() { return None; }
     let penanda = app.data.join("packages/.tinydroid-extract-gagal");
-    let sidik = format!("{}|{}|{}", tarball.display(),
-        std::fs::metadata(tarball).map(|m| m.len()).unwrap_or(0),
-        std::fs::metadata(tarball).and_then(|m| m.modified()).ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs()).unwrap_or(0));
-    if std::fs::read_to_string(&penanda).map(|t| t.trim() == sidik).unwrap_or(false) {
-        return None;
-    }
+    let penanda_isi = std::fs::read_to_string(&penanda).unwrap_or_default();
     let _g = app.td_extract_lock.lock().unwrap();
     if let Some(b) = find_tinydroid_raw(app) { return Some(b); }
-    match ekstrak_tinydroid_paket(app, tarball) {
-        Ok(bin) => {
-            let _ = std::fs::remove_file(&penanda);
-            Some(bin)
-        }
-        Err(e) => {
-            eprintln!("AsterOS: ekstrak otomatis Tinydroid gagal: {}", e);
-            let _ = std::fs::create_dir_all(app.data.join("packages"));
-            let _ = std::fs::write(&penanda, &sidik);
-            None
+    for tarball in &tarballs {
+        let sidik = format!("{}|{}|{}", tarball.display(),
+            std::fs::metadata(tarball).map(|m| m.len()).unwrap_or(0),
+            std::fs::metadata(tarball).and_then(|m| m.modified()).ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()).unwrap_or(0));
+        if penanda_isi.lines().any(|l| l.trim() == sidik) { continue; }
+        match ekstrak_tinydroid_paket(app, tarball) {
+            Ok(bin) => {
+                let _ = std::fs::remove_file(&penanda);
+                return Some(bin);
+            }
+            Err(e) => {
+                eprintln!("AsterOS: ekstrak otomatis Tinydroid dari {} gagal: {}",
+                    tarball.display(), e);
+                let _ = std::fs::create_dir_all(app.data.join("packages"));
+                let mut isi = penanda_isi.clone();
+                if !isi.is_empty() && !isi.ends_with('\n') { isi.push('\n'); }
+                isi.push_str(&sidik);
+                let _ = std::fs::write(&penanda, isi);
+            }
         }
     }
+    None
 }
 fn td_format_biner(bin: &Path) -> &'static str {
     let mut kepala = [0u8; 4];
@@ -1402,6 +1499,7 @@ fn tinydroid_status(app: &App) -> Value {
         "paket": td_paket_info(),
         "jobInstall": job_install,
         "endpointInstall": "/api/android/tinydroid/install",
+        "payloadDir": std::env::var("ASTER_PAYLOAD_DIR").ok(),
         "tarballDitemukan": tarball,
         "versi": versi_terdeteksi,
         "biner": bin.as_ref().map(|b| b.to_string_lossy().into_owned()),
@@ -2400,12 +2498,28 @@ fn cari_node(app: &App) -> String {
     }
     let nama = if cfg!(windows) { "node.exe" } else { "node" };
     let exe = exe_dir();
-    let kandidat = [
+    let mut kandidat = vec![
         exe.join(nama), exe.join("node").join(nama),
         exe.join("../node").join(nama),
+        exe.join("payload").join(nama),
+        exe.join("payload/node").join(nama),
+        exe.join("../payload").join(nama),
+        exe.join("../payload/node").join(nama),
         app.root.join(nama), app.root.join("node").join(nama),
+        app.root.join("payload").join(nama),
+        app.root.join("payload/node").join(nama),
         app.data.join("node").join(nama),
+        app.data.join("payload").join(nama),
     ];
+    if let Ok(d) = std::env::var("ASTER_PAYLOAD_DIR") {
+        let p = PathBuf::from(d);
+        kandidat.insert(0, p.join("node").join(nama));
+        kandidat.insert(0, p.join(nama));
+    }
+    if let Ok(d) = std::env::var("ASTER_HOME") {
+        kandidat.push(PathBuf::from(&d).join("payload").join(nama));
+        kandidat.push(PathBuf::from(d).join(nama));
+    }
     for k in kandidat { if k.is_file() { return k.display().to_string(); } }
     nama.to_string() // fallback PATH (pengembangan)
 }
@@ -2483,60 +2597,183 @@ fn ensure_linux_runtime(app: &App) -> Result<PathBuf, String> {
         .map_err(|e| format!("gagal memindah runtime Linux ke {}: {e}", tujuan.display()))?;
     Ok(tujuan)
 }
+fn sidecar_server_path(app: &App) -> Option<PathBuf> {
+    let exe = exe_dir();
+    let mut kandidat = vec![
+        app.root.join("backend/server.mjs"),
+        exe.join("backend/server.mjs"),
+        exe.join("../backend/server.mjs"),
+        exe.join("payload/backend/server.mjs"),
+        exe.join("../payload/backend/server.mjs"),
+        app.root.join("payload/backend/server.mjs"),
+        app.data.join("backend/server.mjs"),
+    ];
+    if let Ok(d) = std::env::var("ASTER_PAYLOAD_DIR") {
+        kandidat.push(PathBuf::from(&d).join("backend/server.mjs"));
+        kandidat.push(PathBuf::from(d).join("server.mjs"));
+    }
+    kandidat.into_iter().find(|k| k.is_file())
+}
+fn ekor_log(path: &Path, maks_baris: usize) -> String {
+    let Ok(teks) = std::fs::read_to_string(path) else { return String::new() };
+    let baris: Vec<&str> = teks.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mulai = baris.len().saturating_sub(maks_baris);
+    baris[mulai..].join(" | ").chars().take(1200).collect()
+}
+fn port_bebas(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+/* Satu percobaan spawn sidecar di port tertentu. stderr+stdout masuk
+   data/backend-sidecar.log (append, dengan header percobaan) dan ekor
+   log asli ikut di pesan error — bukan tebakan "(port dipakai?)".
+   Node lama yang menolak --experimental-wasm-jspi dicoba sekali lagi
+   tanpa flag itu (unkernel lalu melaporkan error aslinya sendiri). */
+fn spawn_sidecar(app: &App, port: u16, server: &Path, node: &str,
+                 linux_root: &Path, log_path: &Path) -> Result<Child, String> {
+    for pakai_jspi in [true, false] {
+        {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true)
+                .append(true).open(log_path) {
+                let _ = writeln!(f,
+                    "--- {} spawn sidecar port={} node={} server={} jspi={}",
+                    iso_now(), port, node, server.display(), pakai_jspi);
+            }
+        }
+        let log = std::fs::OpenOptions::new().create(true).append(true)
+            .open(log_path).ok();
+        let log_err = log.as_ref().and_then(|f| f.try_clone().ok());
+        let mut cmd = Command::new(node);
+        if pakai_jspi { cmd.arg("--experimental-wasm-jspi"); }
+        cmd.arg(server)
+            .env("PORT", port.to_string())
+            .env("ASTER_NODE_PORT", port.to_string())
+            .env("ASTER_ROOT", &app.root)
+            .env("ASTER_DATA", &app.data)
+            .env("ASTER_PLATFORM", platform_host())
+            .env("ASTER_SIDECAR", "1")
+            .env("ASTER_LINUX_ROOT", linux_root)
+            .current_dir(&app.root)
+            .stdin(Stdio::null())
+            .stdout(log.map(Stdio::from).unwrap_or_else(Stdio::null))
+            .stderr(log_err.map(Stdio::from).unwrap_or_else(Stdio::null));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd.spawn().map_err(|e| format!(
+            "runtime Node terbundel gagal jalan ({node}): {e} — pasang ulang AsterOS dari installer resmi, tidak perlu install Node manual (log: {})",
+            log_path.display()))?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                let ekor = ekor_log(log_path, 8);
+                let rendah = ekor.to_lowercase();
+                if pakai_jspi && (rendah.contains("experimental-wasm-jspi")
+                    || rendah.contains("bad option")) {
+                    eprintln!("AsterOS: Node menolak flag JSPI, coba tanpa flag: {ekor}");
+                    break; // lanjut percobaan tanpa JSPI
+                }
+                return Err(format!(
+                    "sidecar Node keluar sebelum siap (kode {:?}, port {}): {} (log: {})",
+                    status.code(), port,
+                    if ekor.is_empty() { "tanpa pesan di log".into() } else { ekor },
+                    log_path.display()));
+            }
+            if backend_health_ok(port) { return Ok(child); }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                return Err(format!(
+                    "sidecar Node tidak siap dalam 15 detik (port {}): {} (log: {})",
+                    port, ekor_log(log_path, 8), log_path.display()));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    Err(format!("sidecar Node gagal jalan di port {} (log: {}): {}",
+        port, log_path.display(), ekor_log(log_path, 8)))
+}
 fn ensure_sidecar(app: &App) -> R<u16> {
-    if sidecar_running(app) { return Ok(app.sidecar_port); }
-    let server = app.root.join("backend/server.mjs");
-    if !server.is_file() {
+    // Serial: dua klik Terminal bersamaan tidak spawn dua sidecar.
+    let _g = app.sidecar_lock.lock().unwrap();
+    if sidecar_running(app) { return Ok(sidecar_port_aktif(app)); }
+    let Some(server) = sidecar_server_path(app) else {
         return err(503, &format!(
             "sidecar terminal tidak terbundel: {} tidak ada — pasang ulang AsterOS dari installer resmi",
-            server.display()));
-    }
+            app.root.join("backend/server.mjs").display()));
+    };
     let node = cari_node(app);
     ensure_data(app);
     let linux_root = ensure_linux_runtime(app)
         .map_err(|e| ApiErr(503, format!("runtime Linux terminal belum siap: {e}")))?;
     let log_path = app.data.join("backend-sidecar.log");
-    let log = std::fs::OpenOptions::new().create(true).append(true)
-        .open(&log_path).ok();
-    let log_err = log.as_ref().and_then(|f| f.try_clone().ok());
-    let mut cmd = Command::new(&node);
-    // unkernel butuh JSPI (WebAssembly.Suspending): Node 24 terbundel
-    // belum mengaktifkannya default, flag ini mengaktifkannya.
-    cmd.arg("--experimental-wasm-jspi").arg(&server)
-        .env("PORT", app.sidecar_port.to_string())
-        .env("ASTER_ROOT", &app.root)
-        .env("ASTER_DATA", &app.data)
-        .env("ASTER_PLATFORM", platform_host())
-        .env("ASTER_SIDECAR", "1")
-        .env("ASTER_LINUX_ROOT", &linux_root)
-        .current_dir(&app.root)
-        .stdin(Stdio::null())
-        .stdout(log.map(Stdio::from).unwrap_or_else(Stdio::null))
-        .stderr(log_err.map(Stdio::from).unwrap_or_else(Stdio::null));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let mut child = cmd.spawn().map_err(|e| ApiErr(503,
-        format!("runtime Node terbundel gagal jalan ({node}): {e} — pasang ulang AsterOS dari installer resmi, tidak perlu install Node manual (log: {})",
-            log_path.display())))?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            return err(503, "sidecar Node keluar sebelum siap (port internal dipakai?)");
+    let dasar = app.sidecar_base_port;
+    // Watchdog: maksimal dua siklus (awal + satu restart) per panggilan;
+    // tiap siklus memindai dasar..=dasar+9 (18787..=18796).
+    let mut error_terakhir = String::new();
+    for siklus in 0..2 {
+        // 1) Sidecar lama yang sehat di rentang port dipakai ulang.
+        for port in dasar..=dasar.saturating_add(9) {
+            if port == app.port { continue; }
+            if backend_health_ok(port) {
+                *app.sidecar_port.lock().unwrap() = port;
+                *app.sidecar_eksternal.lock().unwrap() = true;
+                eprintln!("AsterOS: sidecar lama sehat di port {port} dipakai ulang");
+                return Ok(port);
+            }
         }
-        if backend_health_ok(app.sidecar_port) { break; }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            return err(503, "sidecar Node tidak siap dalam 15 detik (lihat data/backend-sidecar.log)");
+        // 2) Spawn di port bebas pertama; port bentrok (EADDRINUSE di
+        //    log / port tidak bebas) lanjut ke port berikutnya.
+        for port in dasar..=dasar.saturating_add(9) {
+            if port == app.port || !port_bebas(port) { continue; }
+            match spawn_sidecar(app, port, &server, &node, &linux_root, &log_path) {
+                Ok(child) => {
+                    *app.sidecar_port.lock().unwrap() = port;
+                    *app.sidecar_eksternal.lock().unwrap() = false;
+                    *app.sidecar.lock().unwrap() = Some(child);
+                    if port != dasar {
+                        eprintln!("AsterOS: port sidecar {dasar} dipakai, fallback ke {port}");
+                    }
+                    return Ok(port);
+                }
+                Err(e) => {
+                    let bentrok = e.to_lowercase().contains("eaddrinuse")
+                        || e.to_lowercase().contains("address already in use");
+                    error_terakhir = e;
+                    if bentrok { continue; }
+                    break;
+                }
+            }
         }
-        std::thread::sleep(Duration::from_millis(200));
+        if siklus == 0 {
+            eprintln!("AsterOS: sidecar gagal siklus pertama, watchdog restart sekali: {error_terakhir}");
+            std::thread::sleep(Duration::from_millis(400));
+        }
     }
-    *app.sidecar.lock().unwrap() = Some(child);
-    Ok(app.sidecar_port)
+    err(503, if error_terakhir.is_empty() {
+        format!("semua port sidecar {}..={} dipakai aplikasi lain (log: {})",
+            dasar, dasar.saturating_add(9), log_path.display())
+    } else { error_terakhir })
 }
 fn proxy_sidecar(app: &App, method: &str, path_q: &str, body: &[u8],
+                 content_type: &str) -> R<Resp> {
+    match proxy_sidecar_once(app, method, path_q, body, content_type) {
+        Ok(r) => Ok(r),
+        Err(ApiErr(502, pesan)) if pesan.starts_with("sidecar tidak terjangkau") => {
+            // Watchdog: sidecar mati di tengah jalan -> bersihkan state,
+            // nyalakan ulang sekali (ensure_sidecar), ulangi permintaan.
+            eprintln!("AsterOS: proxy sidecar gagal ({pesan}), restart sidecar sekali");
+            *app.sidecar_eksternal.lock().unwrap() = false;
+            if let Some(mut c) = app.sidecar.lock().unwrap().take() {
+                let _ = c.kill();
+            }
+            proxy_sidecar_once(app, method, path_q, body, content_type)
+        }
+        Err(e) => Err(e),
+    }
+}
+fn proxy_sidecar_once(app: &App, method: &str, path_q: &str, body: &[u8],
                  content_type: &str) -> R<Resp> {
     let port = ensure_sidecar(app)?;
     let mut s = TcpStream::connect(("127.0.0.1", port))
@@ -3724,6 +3961,558 @@ fn update_install(app: &App, job_id: &str) -> R<Value> {
         "catatan": "Format berkas update ini tidak dipasang otomatis oleh backend; pasang manual dari berkas yang sudah terunduh."}))
 }
 
+/* ---------- update delta per komponen ----------
+   Manifest rilis: {versi, komponen:[{nama,versi,url,ukuran,sha256,tujuan}]}
+   tujuan relatif aman terhadap root instalasi ("data/..." terhadap
+   folder data, "payload/..." terhadap ASTER_PAYLOAD_DIR bila ada).
+   Hanya komponen yang hash lokalnya beda yang diunduh. Shell/komponen
+   biasa diterapkan atomik langsung; komponen backend di-stage ke
+   data/update-pending dan diterapkan saat backend restart berikutnya
+   (biner yang sedang jalan tidak ditimpa diam-diam). */
+fn delta_manifest_url() -> String {
+    std::env::var("ASTER_UPDATE_MANIFEST_URL").ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "https://github.com/Ruselmi/asteros/releases/latest/download/update-manifest.json".into())
+}
+fn delta_ambil_manifest() -> Result<Value, String> {
+    let url = delta_manifest_url();
+    let body: Vec<u8> = if let Some(path) = url.strip_prefix("file://") {
+        std::fs::read(path).map_err(|e| format!("manifest lokal {path} tidak terbaca: {e}"))?
+    } else if url.starts_with("http://") || url.starts_with("https://") {
+        let r = curl_fetch(&url, "GET", None, 4 * 1024 * 1024, true, 20)
+            .map_err(|e| format!("ambil manifest update gagal: {}", e.1))?;
+        if r.code != 200 {
+            return Err(format!("manifest update HTTP {} dari {}", r.code, url));
+        }
+        r.body
+    } else {
+        std::fs::read(&url).map_err(|e| format!("manifest {url} tidak terbaca: {e}"))?
+    };
+    let v: Value = serde_json::from_slice(&body)
+        .map_err(|e| format!("manifest update bukan JSON valid: {e}"))?;
+    if v["komponen"].as_array().is_none() {
+        return Err("manifest update tanpa array komponen".into());
+    }
+    Ok(v)
+}
+fn delta_tujuan_aman(tujuan: &str) -> Option<String> {
+    let t = tujuan.trim().replace('\\', "/");
+    if t.is_empty() || t.starts_with('/') || t.contains(':')
+        || t.contains('\0') { return None; }
+    let mut bagian: Vec<&str> = vec![];
+    for p in t.split('/') {
+        if p.is_empty() || p == "." { continue; }
+        if p == ".." { return None; }
+        bagian.push(p);
+    }
+    if bagian.is_empty() { return None; }
+    Some(bagian.join("/"))
+}
+fn delta_tujuan_path(app: &App, tujuan: &str) -> PathBuf {
+    if let Some(sisa) = tujuan.strip_prefix("data/") {
+        return app.data.join(sisa);
+    }
+    if let Some(sisa) = tujuan.strip_prefix("payload/") {
+        if let Ok(d) = std::env::var("ASTER_PAYLOAD_DIR") {
+            if !d.trim().is_empty() { return PathBuf::from(d).join(sisa); }
+        }
+    }
+    app.root.join(tujuan)
+}
+fn delta_state_lokal(app: &App) -> Value {
+    read_json_file(&app.data.join("update-state.json"), json!({}))
+}
+fn delta_url_komponen(manifest_url: &str, url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://")
+        || url.starts_with("file://") { return url.to_string(); }
+    // Relatif terhadap folder manifest.
+    match manifest_url.rfind('/') {
+        Some(i) => format!("{}/{}", &manifest_url[..i], url.trim_start_matches('/')),
+        None => url.to_string(),
+    }
+}
+fn delta_platform_cocok(nama: &str) -> bool {
+    // Manifest berisi backend semua platform; user hanya mengunduh
+    // backend platformnya sendiri.
+    let platform = platform_host();
+    match nama {
+        "backend-windows" => platform == "windows",
+        "backend-linux" => platform == "linux",
+        "backend-android" => platform == "android",
+        "backend-macos" => platform == "macos",
+        _ => true,
+    }
+}
+fn delta_arsip_folder(k: &Value, tujuan: &str) -> bool {
+    // Komponen arsip (mis. shell zip) dengan tujuan folder (runtime):
+    // diekstrak ke folder itu, bukan ditulis sebagai berkas.
+    let url = k["url"].as_str().unwrap_or("").to_lowercase();
+    let arsip = url.ends_with(".zip") || url.ends_with(".tar.gz")
+        || url.ends_with(".tgz") || url.ends_with(".tar.xz");
+    let segmen_terakhir = tujuan.rsplit('/').next().unwrap_or("");
+    arsip && !segmen_terakhir.contains('.')
+}
+fn delta_check(app: &App) -> Result<Value, String> {
+    let manifest = delta_ambil_manifest()?;
+    let manifest_url = delta_manifest_url();
+    let versi_baru = manifest["versi"].as_str().unwrap_or("").to_string();
+    let state = delta_state_lokal(app);
+    let versi_sekarang = state["versi"].as_str()
+        .filter(|v| !v.is_empty()).map(|v| v.to_string())
+        .unwrap_or_else(versi_saat_ini);
+    let mut komponen_out: Vec<Value> = vec![];
+    let (mut total_unduh, mut total_semua) = (0u64, 0u64);
+    for k in manifest["komponen"].as_array().cloned().unwrap_or_default() {
+        let nama = k["nama"].as_str().unwrap_or("").to_string();
+        let versi = k["versi"].as_str().unwrap_or("").to_string();
+        let ukuran = k["ukuran"].as_u64().unwrap_or(0);
+        let sha = k["sha256"].as_str().unwrap_or("").to_lowercase();
+        let tujuan_raw = k["tujuan"].as_str().unwrap_or("");
+        total_semua += ukuran;
+        let (perlu, alasan) = match delta_tujuan_aman(tujuan_raw) {
+            None => (false, "tujuan tidak aman (traversal/absolut) ditolak".to_string()),
+            Some(_tujuan) if !delta_platform_cocok(&nama) => {
+                (false, format!("komponen platform lain, dilewati (host {})",
+                    platform_host()))
+            }
+            Some(tujuan) => {
+                if !sha256_valid(&sha) {
+                    (false, "sha256 manifest tidak valid, komponen ditolak".to_string())
+                } else {
+                    let path = delta_tujuan_path(app, &tujuan);
+                    if delta_arsip_folder(&k, &tujuan) {
+                        // Folder hasil ekstrak: bandingkan sha arsip
+                        // yang tercatat di update-state.json.
+                        let sha_lokal = state["komponen"][&nama]["sha256"]
+                            .as_str().unwrap_or("");
+                        if sha_lokal.eq_ignore_ascii_case(&sha)
+                            && path.is_dir() {
+                            (false, "sudah sama (sha256 arsip tercatat cocok)".to_string())
+                        } else {
+                            (true, "arsip komponen berubah/belum tercatat di lokal".to_string())
+                        }
+                    } else if !path.is_file() {
+                        (true, "belum ada di lokal".to_string())
+                    } else if sha256_file(&path)
+                        .map(|h| h.eq_ignore_ascii_case(&sha)).unwrap_or(false) {
+                        (false, "sudah sama (sha256 lokal cocok)".to_string())
+                    } else {
+                        let versi_lokal = state["komponen"][&nama]["versi"]
+                            .as_str().unwrap_or("");
+                        if !versi_lokal.is_empty() && versi_lokal != versi {
+                            (true, format!("versi lokal {versi_lokal} != {versi}, sha256 berbeda"))
+                        } else {
+                            (true, "sha256 lokal berbeda".to_string())
+                        }
+                    }
+                }
+            }
+        };
+        if perlu { total_unduh += ukuran; }
+        komponen_out.push(json!({"nama": nama, "versi": versi,
+            "ukuran": ukuran, "sha256": sha,
+            "url": delta_url_komponen(&manifest_url, k["url"].as_str().unwrap_or("")),
+            "tujuan": tujuan_raw, "perluUnduh": perlu, "alasan": alasan}));
+    }
+    let ada_update = komponen_out.iter()
+        .any(|k| k["perluUnduh"] == json!(true));
+    Ok(json!({"ok": true, "versiSekarang": versi_sekarang,
+        "versiBaru": versi_baru, "adaUpdate": ada_update,
+        "komponen": komponen_out, "totalUnduh": total_unduh,
+        "totalSemua": total_semua, "manifestUrl": manifest_url,
+        "dicekPada": iso_now()}))
+}
+fn delta_set(app: &App, ubah: impl FnOnce(&mut DeltaState)) {
+    let mut d = app.delta.lock().unwrap();
+    ubah(&mut d);
+    if d.total_unduh > 0 && d.fase == "mengunduh" {
+        d.persen = (d.byte_diunduh as f64 * 1000.0 / d.total_unduh as f64)
+            .round() / 10.0;
+    }
+}
+fn delta_status(app: &App) -> Value {
+    let d = app.delta.lock().unwrap().clone();
+    let pending = app.data.join("update-pending/pending.json").is_file();
+    json!({"fase": d.fase, "persen": d.persen,
+        "byteDiunduh": d.byte_diunduh, "totalUnduh": d.total_unduh,
+        "pesan": d.pesan, "error": d.error, "versiBaru": d.versi_baru,
+        "perluRestart": d.perlu_restart || pending,
+        "diterapkan": d.diterapkan, "diStage": d.di_stage,
+        "catatan": if pending {
+            "komponen backend sudah di-stage di data/update-pending dan diterapkan saat backend restart berikutnya"
+        } else { "" }})
+}
+fn delta_unduh(app: &App, url: &str, tujuan: &Path, ukuran: u64)
+    -> Result<(), String> {
+    if let Some(p) = tujuan.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    let part = tujuan.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "-L", "--fail", "--max-time", "1800",
+              "-A", "AsterOS/0.1.3", "-o"])
+        .arg(&part);
+    if ukuran > 0 {
+        cmd.args(["--max-filesize", &ukuran.to_string()]);
+    }
+    cmd.arg(url).stdin(Stdio::null())
+        .stdout(Stdio::null()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn()
+        .map_err(|e| format!("curl gagal jalan untuk {url}: {e}"))?;
+    let awal = delta_status(app)["byteDiunduh"].as_u64().unwrap_or(0);
+    loop {
+        let ada = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        delta_set(app, |d| { d.byte_diunduh = awal + ada; });
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() { break; }
+                let mut err = String::new();
+                if let Some(mut s) = child.stderr.take() {
+                    let _ = s.read_to_string(&mut err);
+                }
+                return Err(format!("unduh {url} gagal (kode {:?}): {}",
+                    status.code(), err.trim().chars().take(300).collect::<String>()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(format!("unduh {url} gagal: {e}")),
+        }
+    }
+    std::fs::rename(&part, tujuan)
+        .map_err(|e| format!("gagal memindah hasil unduh ke {}: {e}", tujuan.display()))
+}
+fn delta_adalah_backend(k: &Value) -> bool {
+    let nama = k["nama"].as_str().unwrap_or("").to_lowercase();
+    let tujuan = k["tujuan"].as_str().unwrap_or("").to_lowercase();
+    nama.contains("backend") || tujuan.contains("backend")
+        || tujuan.ends_with("asteros-backend")
+        || tujuan.ends_with("asteros-backend.exe")
+}
+fn delta_apply_jalan(app: &Arc<App>) {
+    let hasil = (|| -> Result<Value, String> {
+        delta_set(app, |d| { d.fase = "memeriksa".into();
+            d.pesan = "memeriksa manifest update".into(); d.error = None; });
+        let cek = delta_check(app)?;
+        let versi_baru = cek["versiBaru"].as_str().unwrap_or("").to_string();
+        let total_unduh = cek["totalUnduh"].as_u64().unwrap_or(0);
+        delta_set(app, |d| { d.versi_baru = Some(versi_baru.clone());
+            d.total_unduh = total_unduh; d.byte_diunduh = 0;
+            d.diterapkan = vec![]; d.di_stage = vec![]; });
+        let perlu: Vec<Value> = cek["komponen"].as_array().cloned()
+            .unwrap_or_default().into_iter()
+            .filter(|k| k["perluUnduh"] == json!(true)).collect();
+        if perlu.is_empty() {
+            delta_set(app, |d| { d.fase = "selesai".into(); d.persen = 100.0;
+                d.pesan = "semua komponen sudah sama, tidak ada yang diunduh".into(); });
+            return Ok(cek);
+        }
+        let cap = format!("{}-{}", now_secs(), std::process::id());
+        let staging = app.data.join("update-staging").join(&cap);
+        let backup = app.data.join("update-backup").join(&cap);
+        std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        // 1) Unduh hanya yang perlu + verifikasi sha256/ukuran.
+        delta_set(app, |d| { d.fase = "mengunduh".into();
+            d.pesan = format!("mengunduh {} komponen ({} byte)",
+                perlu.len(), total_unduh); });
+        let mut terunduh: Vec<(Value, PathBuf, String)> = vec![];
+        for k in &perlu {
+            let nama = k["nama"].as_str().unwrap_or("komponen");
+            let tujuan = delta_tujuan_aman(k["tujuan"].as_str().unwrap_or(""))
+                .ok_or_else(|| format!("tujuan komponen {nama} tidak aman"))?;
+            let berkas_stage = staging.join(nama_berkas_aman(nama));
+            delta_unduh(app, k["url"].as_str().unwrap_or(""),
+                &berkas_stage, k["ukuran"].as_u64().unwrap_or(0))?;
+            delta_set(app, |d| { d.fase = "memverifikasi".into();
+                d.pesan = format!("memverifikasi sha256 {nama}"); });
+            let sha = k["sha256"].as_str().unwrap_or("");
+            if !sha256_file(&berkas_stage)
+                .map(|h| h.eq_ignore_ascii_case(sha)).unwrap_or(false) {
+                return Err(format!(
+                    "sha256 komponen {nama} tidak cocok, update dibatalkan (staging di {})",
+                    staging.display()));
+            }
+            let ukuran = k["ukuran"].as_u64().unwrap_or(0);
+            let ada = std::fs::metadata(&berkas_stage).map(|m| m.len()).unwrap_or(0);
+            if ukuran > 0 && ada != ukuran {
+                return Err(format!(
+                    "ukuran komponen {nama} {ada} != manifest {ukuran}, update dibatalkan"));
+            }
+            terunduh.push((k.clone(), berkas_stage, tujuan));
+            delta_set(app, |d| { d.fase = "mengunduh".into(); });
+        }
+        // 2) Terapkan: backup lama, tulis atomik (tmp+rename sefolder).
+        //    Backend di-stage untuk restart berikutnya.
+        delta_set(app, |d| { d.fase = "menerapkan".into(); d.persen = 95.0;
+            d.pesan = "menerapkan komponen (backup lama dibuat)".into(); });
+        let mut sudah: Vec<(PathBuf, Option<PathBuf>)> = vec![];
+        let mut diterapkan: Vec<String> = vec![];
+        let mut di_stage: Vec<String> = vec![];
+        let mut pending_komponen: Vec<Value> = vec![];
+        let terapkan = |app: &App, k: &Value, stage: &Path, tujuan: &str,
+                        sudah: &mut Vec<(PathBuf, Option<PathBuf>)>|
+            -> Result<(), String> {
+            let nama = k["nama"].as_str().unwrap_or("komponen");
+            if delta_adalah_backend(k) {
+                let pending_dir = app.data.join("update-pending/files");
+                let dst = pending_dir.join(tujuan);
+                if let Some(p) = dst.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::copy(stage, &dst).map_err(|e| format!(
+                    "gagal stage backend {nama}: {e}"))?;
+                return Ok(());
+            }
+            if delta_arsip_folder(k, tujuan) {
+                let ekstrak = stage.with_extension("ekstrak");
+                let _ = std::fs::remove_dir_all(&ekstrak);
+                std::fs::create_dir_all(&ekstrak).map_err(|e| e.to_string())?;
+                let url_rendah = k["url"].as_str().unwrap_or("").to_lowercase();
+                if url_rendah.ends_with(".zip") {
+                    td_ekstrak_zip(stage, &ekstrak)?;
+                } else {
+                    td_ekstrak_tar(stage, &ekstrak)?;
+                }
+                fn kumpulkan(dir: &Path, dasar: &Path, out: &mut Vec<PathBuf>) {
+                    if let Ok(rd) = std::fs::read_dir(dir) {
+                        for e in rd.flatten() {
+                            if e.path().is_dir() { kumpulkan(&e.path(), dasar, out); }
+                            else if e.path().is_file() {
+                                if let Ok(rel) = e.path().strip_prefix(dasar) {
+                                    out.push(rel.to_path_buf());
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut berkas: Vec<PathBuf> = vec![];
+                kumpulkan(&ekstrak, &ekstrak, &mut berkas);
+                if berkas.is_empty() {
+                    return Err(format!("arsip komponen {nama} kosong"));
+                }
+                for rel in berkas {
+                    let rel_s = rel.to_string_lossy().replace('\\', "/");
+                    let Some(rel_aman) = delta_tujuan_aman(&rel_s) else {
+                        return Err(format!(
+                            "isi arsip {nama} tidak aman: {rel_s}"));
+                    };
+                    let dst = delta_tujuan_path(app,
+                        &format!("{tujuan}/{rel_aman}"));
+                    if let Some(p) = dst.parent() {
+                        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                    }
+                    let cadangan = if dst.is_file() {
+                        let b = backup.join(tujuan).join(&rel_aman);
+                        if let Some(p) = b.parent() {
+                            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                        }
+                        std::fs::copy(&dst, &b).map_err(|e| e.to_string())?;
+                        Some(b)
+                    } else { None };
+                    let tmp = dst.with_extension(
+                        format!("aster-tmp-{}", std::process::id()));
+                    std::fs::copy(ekstrak.join(&rel), &tmp)
+                        .map_err(|e| format!("gagal menulis {nama}: {e}"))?;
+                    std::fs::rename(&tmp, &dst).map_err(|e| format!(
+                        "gagal menerapkan {nama} ke {}: {e}", dst.display()))?;
+                    sudah.push((dst, cadangan));
+                }
+                return Ok(());
+            }
+            let dst = delta_tujuan_path(app, tujuan);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            let cadangan = if dst.is_file() {
+                let b = backup.join(tujuan);
+                if let Some(p) = b.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                std::fs::copy(&dst, &b).map_err(|e| format!(
+                    "gagal backup {nama}: {e}"))?;
+                Some(b)
+            } else { None };
+            let tmp = dst.with_extension(format!("aster-tmp-{}", std::process::id()));
+            std::fs::copy(stage, &tmp).map_err(|e| format!(
+                "gagal menulis {nama}: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(m) = std::fs::metadata(&dst) {
+                    let _ = std::fs::set_permissions(&tmp, m.permissions());
+                } else if tujuan.contains("tinydroid")
+                    || !tujuan.contains('.') {
+                    let _ = std::fs::set_permissions(&tmp,
+                        std::fs::Permissions::from_mode(0o755));
+                }
+            }
+            // Windows: berkas tujuan bisa terkunci; rename lama dulu.
+            match std::fs::rename(&tmp, &dst) {
+                Ok(()) => {}
+                Err(_) => {
+                    let lama = dst.with_extension(
+                        format!("aster-lama-{}", std::process::id()));
+                    let _ = std::fs::rename(&dst, &lama);
+                    std::fs::rename(&tmp, &dst).map_err(|e| format!(
+                        "gagal menerapkan {nama} ke {}: {e}", dst.display()))?;
+                    let _ = std::fs::remove_file(&lama);
+                }
+            }
+            sudah.push((dst, cadangan));
+            Ok(())
+        };
+        for (k, stage, tujuan) in &terunduh {
+            let nama = k["nama"].as_str().unwrap_or("komponen").to_string();
+            match terapkan(app, k, stage, tujuan, &mut sudah) {
+                Ok(()) => {
+                    if delta_adalah_backend(k) {
+                        di_stage.push(nama.clone());
+                        pending_komponen.push(json!({"nama": nama,
+                            "versi": k["versi"], "sha256": k["sha256"],
+                            "tujuan": tujuan}));
+                    } else { diterapkan.push(nama); }
+                }
+                Err(e) => {
+                    // Rollback yang sudah diterapkan dari backup.
+                    delta_set(app, |d| { d.fase = "rollback".into();
+                        d.pesan = format!("menerapkan gagal ({e}), rollback dari backup"); });
+                    for (dst, cadangan) in sudah.iter().rev() {
+                        match cadangan {
+                            Some(b) => { let _ = std::fs::copy(b, dst); }
+                            None => { let _ = std::fs::remove_file(dst); }
+                        }
+                    }
+                    return Err(format!("{e}; komponen yang sudah diterapkan di-rollback dari {}", backup.display()));
+                }
+            }
+        }
+        if !pending_komponen.is_empty() {
+            write_json_file(&app.data.join("update-pending/pending.json"),
+                &json!({"versiBaru": versi_baru, "komponen": pending_komponen,
+                    "diStagePada": iso_now(),
+                    "catatan": "diterapkan saat backend restart berikutnya"}));
+        }
+        // 3) Catat state lokal.
+        let mut state = delta_state_lokal(app);
+        if state["komponen"].as_object().is_none() {
+            state["komponen"] = json!({});
+        }
+        for (k, _, tujuan) in &terunduh {
+            let nama = k["nama"].as_str().unwrap_or("komponen");
+            state["komponen"][nama] = json!({"versi": k["versi"],
+                "sha256": k["sha256"], "tujuan": tujuan,
+                "menungguRestart": delta_adalah_backend(k)});
+        }
+        if pending_komponen.is_empty() {
+            state["versi"] = json!(versi_baru);
+        } else {
+            state["versiPending"] = json!(versi_baru);
+        }
+        state["diperbaruiPada"] = json!(iso_now());
+        write_json_file(&app.data.join("update-state.json"), &state);
+        let perlu_restart = !di_stage.is_empty();
+        delta_set(app, |d| { d.fase = "selesai".into(); d.persen = 100.0;
+            d.byte_diunduh = d.total_unduh;
+            d.perlu_restart = perlu_restart;
+            d.diterapkan = diterapkan.clone(); d.di_stage = di_stage.clone();
+            d.pesan = if perlu_restart {
+                format!("{} komponen diterapkan langsung, {} di-stage menunggu restart backend",
+                    diterapkan.len(), di_stage.len())
+            } else {
+                format!("{} komponen diterapkan langsung", diterapkan.len())
+            }; });
+        Ok(cek)
+    })();
+    if let Err(e) = hasil {
+        delta_set(app, |d| { d.fase = "gagal".into();
+            d.error = Some(e.clone()); d.pesan = e; });
+    }
+}
+fn delta_apply(app: &Arc<App>) -> (u16, Value) {
+    {
+        let d = app.delta.lock().unwrap();
+        if ["memeriksa", "mengunduh", "memverifikasi", "menerapkan", "rollback"]
+            .contains(&d.fase.as_str()) {
+            return (409, json!({"ok": false,
+                "error": "update delta sedang berjalan",
+                "status": delta_status(app)}));
+        }
+    }
+    delta_set(app, |d| { *d = DeltaState::default();
+        d.fase = "memeriksa".into(); d.pesan = "memulai update delta".into(); });
+    let app2 = app.clone();
+    std::thread::spawn(move || delta_apply_jalan(&app2));
+    (202, json!({"ok": true, "status": delta_status(app)}))
+}
+/* Terapkan komponen backend yang di-stage, dipanggil sekali saat start
+   sebelum listen. Kegagalan dicatat, pending dipertahankan untuk
+   percobaan berikutnya (tidak dihapus diam-diam). */
+fn terapkan_update_pending(app: &App) {
+    let pending_file = app.data.join("update-pending/pending.json");
+    if !pending_file.is_file() { return; }
+    let pending = read_json_file(&pending_file, json!({}));
+    let Some(komponen) = pending["komponen"].as_array().cloned() else { return };
+    let backup = app.data.join("update-backup")
+        .join(format!("pending-{}-{}", now_secs(), std::process::id()));
+    for k in &komponen {
+        let Some(tujuan) = delta_tujuan_aman(k["tujuan"].as_str().unwrap_or(""))
+        else { continue };
+        let stage = app.data.join("update-pending/files").join(&tujuan);
+        if !stage.is_file() {
+            eprintln!("AsterOS: update pending {} berkas stage hilang", tujuan);
+            return;
+        }
+        if !sha256_file(&stage).map(|h| h.eq_ignore_ascii_case(
+            k["sha256"].as_str().unwrap_or(""))).unwrap_or(false) {
+            eprintln!("AsterOS: update pending {} sha256 tidak cocok, tidak diterapkan", tujuan);
+            return;
+        }
+        let dst = delta_tujuan_path(app, &tujuan);
+        if let Some(p) = dst.parent() { let _ = std::fs::create_dir_all(p); }
+        if dst.is_file() {
+            let b = backup.join(&tujuan);
+            if let Some(p) = b.parent() { let _ = std::fs::create_dir_all(p); }
+            let _ = std::fs::copy(&dst, &b);
+        }
+        let tmp = dst.with_extension(format!("aster-tmp-{}", std::process::id()));
+        if std::fs::copy(&stage, &tmp).is_err() {
+            eprintln!("AsterOS: update pending {} gagal ditulis", tujuan);
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp,
+                std::fs::Permissions::from_mode(0o755));
+        }
+        if std::fs::rename(&tmp, &dst).is_err() {
+            let lama = dst.with_extension(
+                format!("aster-lama-{}", std::process::id()));
+            let _ = std::fs::rename(&dst, &lama);
+            if std::fs::rename(&tmp, &dst).is_err() {
+                eprintln!("AsterOS: update pending {} gagal diterapkan", tujuan);
+                return;
+            }
+            let _ = std::fs::remove_file(&lama);
+        }
+        println!("AsterOS: update delta pending diterapkan: {tujuan}");
+    }
+    let mut state = delta_state_lokal(app);
+    if let Some(v) = pending["versiBaru"].as_str() {
+        state["versi"] = json!(v);
+        if let Some(o) = state.as_object_mut() { o.remove("versiPending"); }
+    }
+    if let Some(komp) = state["komponen"].as_object_mut() {
+        for (_, v) in komp.iter_mut() { v["menungguRestart"] = json!(false); }
+    }
+    write_json_file(&app.data.join("update-state.json"), &state);
+    let _ = std::fs::remove_dir_all(app.data.join("update-pending"));
+}
+
 /* ---------- router ---------- */
 struct Req {
     method: String,
@@ -3784,6 +4573,180 @@ fn du_berjalan(app: &App) -> bool {
         None => false,
     }
 }
+/* ---------- WSL2 untuk Droiduin di Windows ---------- */
+fn wsl_exe() -> String {
+    if let Ok(v) = std::env::var("ASTER_WSL_EXE") {
+        if !v.trim().is_empty() { return v; }
+    }
+    if cfg!(windows) {
+        if let Ok(root) = std::env::var("SystemRoot") {
+            let p = format!("{root}\\System32\\wsl.exe");
+            if Path::new(&p).is_file() { return p; }
+        }
+    }
+    "wsl.exe".into()
+}
+fn dekode_output_windows(bytes: &[u8]) -> String {
+    // wsl.exe sering mengeluarkan UTF-16LE (BOM atau NUL berselang).
+    let nul = bytes.iter().filter(|b| **b == 0).count();
+    if bytes.len() > 1 && nul * 4 > bytes.len() {
+        let units: Vec<u16> = bytes.chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return String::from_utf16_lossy(&units)
+            .trim_start_matches('\u{feff}').to_string();
+    }
+    String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_string()
+}
+fn jalankan_wsl(args: &[&str]) -> Result<(bool, String), String> {
+    let mut cmd = Command::new(wsl_exe());
+    cmd.args(args).stdin(Stdio::null())
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output()
+        .map_err(|e| format!("{} tidak bisa dijalankan: {}", wsl_exe(), e))?;
+    let mut teks = dekode_output_windows(&out.stdout);
+    let err = dekode_output_windows(&out.stderr);
+    if !err.trim().is_empty() {
+        if !teks.trim().is_empty() { teks.push('\n'); }
+        teks.push_str(err.trim());
+    }
+    Ok((out.status.success(), teks.trim().to_string()))
+}
+fn wsl_status() -> Value {
+    // Cache 10 detik: status Droiduin dipolling shell, wsl.exe tidak
+    // perlu dijalankan tiap poll.
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<Mutex<Option<(Instant, Value)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((kapan, nilai)) = cache.lock().unwrap().clone() {
+        if kapan.elapsed() < Duration::from_secs(10) { return nilai; }
+    }
+    let nilai = wsl_status_mentah();
+    *cache.lock().unwrap() = Some((Instant::now(), nilai.clone()));
+    nilai
+}
+fn wsl_status_mentah() -> Value {
+    let platform = platform_host();
+    if platform != "windows" && std::env::var("ASTER_WSL_EXE").is_err() {
+        return json!({"wslTerdeteksi": false, "distro": [],
+            "distroDefault": Value::Null, "versiDefault": Value::Null,
+            "adaDistroWsl2": false,
+            "langkahBerikutnya": "WSL hanya di Windows; di platform ini Droiduin jalan native di Linux atau lewat Tinydroid.",
+            "detail": format!("platform host {platform}, bukan Windows")});
+    }
+    let status = jalankan_wsl(&["--status"]);
+    let (terdeteksi, detail_status) = match &status {
+        Ok((ok, teks)) => (*ok || teks.to_lowercase().contains("default"),
+            teks.clone()),
+        Err(e) => (false, e.clone()),
+    };
+    let mut distro: Vec<Value> = vec![];
+    let mut detail_list = String::new();
+    if terdeteksi {
+        match jalankan_wsl(&["--list", "--verbose"]) {
+            Ok((_, teks)) => {
+                detail_list = teks.clone();
+                for line in teks.lines() {
+                    let bersih = line.trim().trim_start_matches('*').trim();
+                    if bersih.is_empty()
+                        || bersih.to_lowercase().starts_with("name") { continue; }
+                    let bagian: Vec<&str> = bersih.split_whitespace().collect();
+                    if bagian.len() >= 3 {
+                        if let Ok(versi) = bagian[bagian.len() - 1].parse::<i64>() {
+                            distro.push(json!({
+                                "nama": bagian[..bagian.len() - 2].join(" "),
+                                "keadaan": bagian[bagian.len() - 2],
+                                "versi": versi,
+                                "default": line.trim_start().starts_with('*')}));
+                        }
+                    }
+                }
+            }
+            Err(e) => detail_list = e,
+        }
+    }
+    let cari = |kunci: &str| detail_status.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(kunci) {
+            Some(v.trim().to_string())
+        } else { None }
+    });
+    let distro_default = cari("Default Distribution")
+        .or_else(|| distro.iter().find(|d| d["default"] == json!(true))
+            .and_then(|d| d["nama"].as_str().map(|s| s.to_string())));
+    let versi_default = cari("Default Version")
+        .and_then(|v| v.parse::<i64>().ok());
+    let ada_wsl2 = distro.iter().any(|d| d["versi"].as_i64() == Some(2));
+    let langkah = if !terdeteksi {
+        "WSL belum terdeteksi. Jalankan POST /api/android/droiduin/wsl-setup dengan {\"setujuInstall\":true} untuk mencoba `wsl --install --no-distribution` (butuh hak admin dan mungkin restart Windows — AsterOS tidak me-restart paksa), atau pasang WSL2 manual dari Microsoft Store."
+    } else if distro.is_empty() {
+        "WSL terdeteksi tapi belum ada distro. Pasang distro Linux (mis. `wsl --install -d Ubuntu`) atau impor rootfs alpine-android sebagai distro WSL2, lalu jalankan Droiduin di dalamnya."
+    } else if !ada_wsl2 {
+        "Distro ada tetapi belum ada yang WSL2. Ubah dengan `wsl --set-version <distro> 2` (konversi bisa lama), lalu coba lagi."
+    } else {
+        "WSL2 + distro siap. Langkah berikut: impor rootfs alpine-android sebagai distro WSL2 (wsl --import) dan jalankan sesi Droiduin di dalamnya; backend Windows belum menjalankan Droiduin langsung di WSL."
+    };
+    json!({"wslTerdeteksi": terdeteksi, "distro": distro,
+        "distroDefault": distro_default, "versiDefault": versi_default,
+        "adaDistroWsl2": ada_wsl2, "langkahBerikutnya": langkah,
+        "detail": detail_status, "detailDistro": detail_list})
+}
+fn wsl_setup(setuju_install: bool) -> Value {
+    let sebelum = wsl_status();
+    if platform_host() != "windows" && std::env::var("ASTER_WSL_EXE").is_err() {
+        return json!({"ok": false, "aksi": "tidak-dijalankan",
+            "error": "wsl-setup hanya untuk Windows",
+            "wsl": sebelum});
+    }
+    if sebelum["adaDistroWsl2"] == json!(true) {
+        return json!({"ok": true, "aksi": "sudah-siap", "wsl": sebelum,
+            "langkahBerikutnya": sebelum["langkahBerikutnya"]});
+    }
+    if sebelum["wslTerdeteksi"] == json!(true) {
+        // Persiapan aman tanpa admin/reboot: jadikan WSL2 default.
+        let hasil = jalankan_wsl(&["--set-default-version", "2"]);
+        let sesudah = wsl_status_mentah();
+        return match hasil {
+            Ok((ok, teks)) => json!({"ok": ok,
+                "aksi": "wsl --set-default-version 2",
+                "output": teks, "perluRestart": false, "wsl": sesudah,
+                "langkahBerikutnya": sesudah["langkahBerikutnya"]}),
+            Err(e) => json!({"ok": false,
+                "aksi": "wsl --set-default-version 2", "error": e,
+                "wsl": sesudah,
+                "langkahBerikutnya": sesudah["langkahBerikutnya"]}),
+        };
+    }
+    if !setuju_install {
+        return json!({"ok": false, "aksi": "menunggu-persetujuan",
+            "perluPersetujuan": true, "perluRestart": Value::Null,
+            "error": "WSL belum terpasang; memasangnya butuh hak admin dan mungkin restart Windows, jadi tidak dijalankan tanpa persetujuan eksplisit {\"setujuInstall\":true}. AsterOS tidak akan me-restart paksa.",
+            "wsl": sebelum,
+            "langkahBerikutnya": sebelum["langkahBerikutnya"]});
+    }
+    match jalankan_wsl(&["--install", "--no-distribution"]) {
+        Ok((ok, teks)) => {
+            let sesudah = wsl_status_mentah();
+            let rendah = teks.to_lowercase();
+            let perlu_restart = rendah.contains("restart")
+                || rendah.contains("reboot")
+                || sesudah["wslTerdeteksi"] != json!(true);
+            json!({"ok": ok, "aksi": "wsl --install --no-distribution",
+                "output": teks, "perluRestart": perlu_restart,
+                "catatan": "Bila Windows meminta restart, restart manual oleh user; AsterOS tidak me-restart paksa. Setelah restart, cek lagi status Droiduin/WSL.",
+                "wsl": sesudah,
+                "langkahBerikutnya": sesudah["langkahBerikutnya"]})
+        }
+        Err(e) => json!({"ok": false,
+            "aksi": "wsl --install --no-distribution", "error": e,
+            "perluRestart": Value::Null, "wsl": wsl_status_mentah(),
+            "langkahBerikutnya": "Jalankan PowerShell sebagai admin lalu `wsl --install --no-distribution`, restart Windows manual bila diminta, kemudian cek status lagi."}),
+    }
+}
 fn du_status(app: &App) -> Value {
     let rootfs = du_rootfs(app);
     let berjalan = du_berjalan(app);
@@ -3799,8 +4762,13 @@ fn du_status(app: &App) -> Value {
         let dt = ft.1.elapsed().as_secs_f64();
         if ft.2 > 1 && dt > 0.0 { (ft.2 as f64 / dt * 10.0).round() / 10.0 } else { 0.0 }
     };
+    let wsl = wsl_status();
     json!({
         "mesin": "Droiduin", "api": 35, "android": "15",
+        "wslTerdeteksi": wsl["wslTerdeteksi"],
+        "distro": wsl["distro"],
+        "langkahBerikutnya": wsl["langkahBerikutnya"],
+        "wsl": wsl,
         "lisensi": "Apache-2.0 (Droiduin)",
         "platformHost": platform_host(),
         "didukung": cfg!(target_os = "linux"),
@@ -4083,6 +5051,8 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
         ("GET", "/api/health") => Ok(json_resp(200, json!({
             "ok": true, "app": "asteros-backend", "versi": versi_saat_ini(),
             "platform": platform_host(), "port": app.port,
+            "sidecarPort": sidecar_port_aktif(app),
+            "sidecarBerjalan": sidecar_running(app),
             "pid": std::process::id(),
             "tinydroidVersiBundel": TD_VERSI, "tinydroidLisensi": TD_LISENSI}))),
         ("GET", "/api/downloads") => {
@@ -4118,6 +5088,15 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
         }
         ("GET", "/api/update/check") =>
             Ok(json_resp(200, update_check(app, req.q("force") == "1"))),
+        ("GET", "/api/update/delta/check") => match delta_check(app) {
+            Ok(v) => Ok(json_resp(200, v)),
+            Err(e) => Ok(json_resp(502, json!({"ok": false, "error": e,
+                "versiSekarang": versi_saat_ini(), "versiBaru": Value::Null,
+                "adaUpdate": false, "komponen": [],
+                "totalUnduh": 0, "totalSemua": 0}))),
+        },
+        ("GET", "/api/update/delta/status") =>
+            Ok(json_resp(200, delta_status(app))),
         ("GET", "/api/status") => Ok(json_resp(200, status(app))),
         ("GET", "/api/containers") => Ok(json_resp(200, json!({
             "containers": containers(app), "jaringanLokal": jaringan_lokal(app)}))),
@@ -4444,6 +5423,10 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
             body["jenis"] = json!("update");
             Ok(json_resp(200, buat_unduhan(app, &body)?))
         }
+        ("POST", "/api/update/delta/apply") => {
+            let (code, r) = delta_apply(app);
+            Ok(json_resp(code, r))
+        }
         ("POST", "/api/update/install") => {
             let b = req.json()?;
             let job_id = b["jobId"].as_str().unwrap_or("");
@@ -4502,6 +5485,11 @@ fn route(app: &Arc<App>, req: &Req) -> R<Resp> {
             safe_existing(app, parent_rel)?;
             std::fs::write(&abs, &req.body).map_err(|e| ApiErr(500, e.to_string()))?;
             Ok(json_resp(200, json!({"ok": true, "path": rel, "ukuran": req.body.len()})))
+        }
+        ("POST", "/api/android/droiduin/wsl-setup") => {
+            let b = req.json().unwrap_or(json!({}));
+            let r = wsl_setup(b["setujuInstall"].as_bool().unwrap_or(false));
+            Ok(json_resp(if r["ok"] == json!(true) { 200 } else { 409 }, r))
         }
         ("POST", "/api/android/droiduin/start") => {
             let b = req.json().unwrap_or(json!({}));
@@ -4983,8 +5971,12 @@ fn main() {
         hasil.unwrap_or_else(|| panic!("{}", terakhir))
     };
     let app = Arc::new(App {
-        root, data, port, sidecar_port,
+        root, data, port, sidecar_base_port: sidecar_port,
+        sidecar_port: Mutex::new(sidecar_port),
         sidecar: Mutex::new(None),
+        sidecar_eksternal: Mutex::new(false),
+        sidecar_lock: Mutex::new(()),
+        delta: Mutex::new(DeltaState::default()),
         td: Mutex::new(TdState {
             child: None,
             log: Arc::new(Mutex::new(vec![])),
@@ -5002,6 +5994,20 @@ fn main() {
         mulai: Instant::now(),
     });
     ensure_data(&app);
+    // Komponen backend update delta yang di-stage diterapkan sekarang,
+    // sebelum listen (biner lama sudah tidak melayani permintaan).
+    terapkan_update_pending(&app);
+    // Tinydroid dari payload lokal diekstrak di latar saat start supaya
+    // status pertama sudah terdeteksi tanpa unduh.
+    {
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            match find_tinydroid(&app2) {
+                Some(b) => println!("Tinydroid terdeteksi: {}", b.display()),
+                None => eprintln!("Tinydroid belum terdeteksi (cek payload/status)"),
+            }
+        });
+    }
     // Hangatkan ekstrak runtime Linux di latar supaya klik Terminal
     // pertama tidak menunggu ekstrak payload; kegagalan dicatat dan
     // dilaporkan jujur saat terminal dipakai (ensure_sidecar).

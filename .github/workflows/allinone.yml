@@ -5,6 +5,10 @@ name: AsterOS all-in-one (EXE + APK + .deb + AppImage)
 # install/first-run. Bagian payload diambil dari prerelease
 # payload-v0.1.2 dan checksum-nya diverifikasi terhadap
 # packaging/allinone/payload-manifest.json sebelum dibundel.
+# Job delta: aset komponen update (asteros-shell.zip + backend per
+# platform + update-manifest.json sha256/ukuran dihitung CI) ke
+# release v0.1.4; payload tidak berubah (aset payload-v0.1.2 sama)
+# sehingga update dari v0.1.3 hanya mengunduh shell+backend.
 on:
   workflow_dispatch:
 permissions:
@@ -35,6 +39,7 @@ jobs:
           cd ../..
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item host-tauri/src-tauri/target/release/asteros-host.exe out/AsterOS.exe
+          Copy-Item backend-rust/target/release/asteros-backend.exe out/asteros-backend-windows-x86_64.exe
       - name: Unduh Node.js resmi Windows (terbundel, checksum diverifikasi)
         shell: pwsh
         run: |
@@ -58,7 +63,7 @@ jobs:
           $nodeLic = (Resolve-Path LICENSE-node.txt).Path
           $icon = (Resolve-Path host-tauri/src-tauri/icons/icon.ico).Path
           $outFile = Join-Path (Resolve-Path out).Path "AsterOS-Setup.exe"
-          & $makensis "/DSRC_EXE=$src" "/DPAYLOAD_ZIP=$payload" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" "/DVERSION=0.1.3" "/DNODE_EXE=$nodeExe" "/DNODE_LICENSE=$nodeLic" installer/windows/asteros-allinone.nsi
+          & $makensis "/DSRC_EXE=$src" "/DPAYLOAD_ZIP=$payload" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" "/DVERSION=0.1.4" "/DNODE_EXE=$nodeExe" "/DNODE_LICENSE=$nodeLic" installer/windows/asteros-allinone.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item out/AsterOS-Setup.exe | Select-Object Name, Length
           (Get-FileHash out/AsterOS-Setup.exe -Algorithm SHA256).Hash
@@ -84,6 +89,17 @@ jobs:
           # Node; laptop Rayhan tidak) sebelum AsterOS jalan.
           $pathAsli = $env:PATH
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          # Simulasi sisa proses lama: duduki port sidecar Node 18787
+          # SEBELUM AsterOS start. Terminal exec ls di bawah wajib
+          # tetap OK (backend harus pindah port sidecar, bukan mati).
+          $duduki18787 = $null
+          try {
+            $duduki18787 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 18787)
+            $duduki18787.Start()
+            Write-Host "Port 18787 diduduki listener uji (simulasi sisa proses)"
+          } catch {
+            Write-Host "Port 18787 sudah diduduki proses lain: $($_.Exception.Message)"
+          }
           $p = Start-Process -FilePath "$dir\AsterOS.exe" -PassThru
           $env:PATH = $pathAsli
           try {
@@ -92,15 +108,23 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or -not $port) { throw "AsterOS all-in-one: backend tidak sehat" }
             $health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/health" -UseBasicParsing
             Write-Host "Health: $($health.Content)"
-            if ($health.Content -notmatch '"versi":\s*"0\.1\.3"') { throw "versi backend bukan 0.1.3" }
+            if ($health.Content -notmatch '"versi":\s*"0\.1\.4"') { throw "versi backend bukan 0.1.4" }
             # Terminal ASLI (bug foto Rayhan): exec ls di Alpine wajib
             # menjawab, bukan cuma health.
             $body = @{ container = "alpine"; command = "ls /; echo ASTER-TERMINAL-OK; uname -a" } | ConvertTo-Json
             $exec = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/exec" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 300
             Write-Host "Exec stdout: $($exec.stdout)"
             if (($exec.stdout + $exec.stderr) -notmatch "ASTER-TERMINAL-OK") { throw "terminal Alpine tidak menjawab ls" }
-            Write-Host "Terminal Alpine asli OK tanpa Node di PATH"
+            Write-Host "Terminal Alpine asli OK tanpa Node di PATH dan walau port sidecar 18787 diduduki"
+            # Tinydroid wajib terdeteksi dari payload terbundel, tanpa
+            # unduh: status endpoint, bukan POST install.
+            $td = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/android/tinydroid/status" -TimeoutSec 120
+            Write-Host "Tinydroid status: terdeteksi=$($td.terdeteksi) versi=$($td.versi) biner=$($td.biner) jobInstall=$($td.jobInstall.status)"
+            if (-not $td.terdeteksi) { throw "Tinydroid tidak terdeteksi dari payload terbundel" }
+            if ($td.jobInstall.status -eq "mengunduh") { throw "Tinydroid malah mengunduh, bukan dari payload" }
+            Write-Host "Tinydroid terdeteksi dari payload tanpa unduh"
           } finally {
+            if ($duduki18787) { $duduki18787.Stop() }
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             Get-Process asteros-backend* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
@@ -111,9 +135,11 @@ jobs:
           Write-Host "Smoke Windows all-in-one OK"
       - uses: actions/upload-artifact@v4
         with: { name: asteros-allinone-windows, path: "out/AsterOS-Setup.exe" }
-      - name: Unggah ke release v0.1.3
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-delta-windows, path: "out/asteros-backend-windows-x86_64.exe" }
+      - name: Unggah ke release v0.1.4
         shell: bash
-        run: gh release upload v0.1.3 out/AsterOS-Setup.exe --clobber -R "$GITHUB_REPOSITORY"
+        run: gh release upload v0.1.4 out/AsterOS-Setup.exe --clobber -R "$GITHUB_REPOSITORY"
   android:
     runs-on: ubuntu-latest
     steps:
@@ -159,6 +185,7 @@ jobs:
           cd android-host && gradle assembleDebug --no-daemon && cd ..
           mkdir -p out
           cp android-host/app/build/outputs/apk/debug/app-debug.apk out/AsterOS.apk
+          cp backend-rust/target/aarch64-linux-android/release/asteros-backend out/asteros-backend-android-arm64
           ls -l out/AsterOS.apk; sha256sum out/AsterOS.apk
           isi=$(unzip -l out/AsterOS.apk)
           echo "$isi" | grep -E "payload|shell/index|libasteros" || true
@@ -168,8 +195,10 @@ jobs:
           echo "APK all-in-one OK: payload + shell + backend arm64 terbawa"
       - uses: actions/upload-artifact@v4
         with: { name: asteros-allinone-android, path: "out/AsterOS.apk" }
-      - name: Unggah ke release v0.1.3
-        run: gh release upload v0.1.3 out/AsterOS.apk --clobber -R "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-delta-android, path: "out/asteros-backend-android-arm64" }
+      - name: Unggah ke release v0.1.4
+        run: gh release upload v0.1.4 out/AsterOS.apk --clobber -R "$GITHUB_REPOSITORY"
   linux:
     runs-on: ubuntu-latest
     steps:
@@ -196,16 +225,17 @@ jobs:
         run: |
           (cd backend-rust && cargo build --release)
           cp backend-rust/target/release/asteros-backend asteros-backend
+          mkdir -p out-delta && cp asteros-backend out-delta/asteros-backend-linux-x86_64
           curl -fL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           sh packaging/allinone/build-linux-packages.sh linux-pkg
           ls -l linux-pkg/out; sha256sum linux-pkg/out/*
-      - name: Smoke test .deb (ekstrak, payload first-run, backend sehat 0.1.3)
+      - name: Smoke test .deb (ekstrak, payload first-run, backend sehat 0.1.4)
         run: |
           set -eu
-          dpkg-deb -c linux-pkg/out/asteros_0.1.3_amd64.deb | grep -E "payload|asteros-backend|licenses" | head
+          dpkg-deb -c linux-pkg/out/asteros_0.1.4_amd64.deb | grep -E "payload|asteros-backend|licenses" | head
           rm -rf /tmp/debtest && mkdir -p /tmp/debtest/root /tmp/debtest/home
-          dpkg-deb -x linux-pkg/out/asteros_0.1.3_amd64.deb /tmp/debtest/root
+          dpkg-deb -x linux-pkg/out/asteros_0.1.4_amd64.deb /tmp/debtest/root
           HOME=/tmp/debtest/home ASTEROS_LIB=/tmp/debtest/root/usr/lib/asteros \
             ASTEROS_SHARE=/tmp/debtest/root/usr/share/asteros \
             ASTEROS_NO_BROWSER=1 PORT=8899 \
@@ -216,7 +246,7 @@ jobs:
             sleep 1
           done
           cat /tmp/debtest/log; cat /tmp/debtest/health; echo
-          grep -q '"versi": "0.1.3"' /tmp/debtest/health || grep -q '"versi":"0.1.3"' /tmp/debtest/health
+          grep -q '"versi": "0.1.4"' /tmp/debtest/health || grep -q '"versi":"0.1.4"' /tmp/debtest/health
           curl -sf http://127.0.0.1:8899/ -o /dev/null && echo "shell 200"
           curl -s -m 300 -w '\nHTTP %{http_code}\n' -X POST -H 'content-type: application/json' \
             -d '{"container":"alpine","command":"ls /; echo ASTER-TERMINAL-OK"}' \
@@ -251,5 +281,62 @@ jobs:
           echo "Smoke AppImage all-in-one OK"
       - uses: actions/upload-artifact@v4
         with: { name: asteros-allinone-linux, path: "linux-pkg/out/*" }
-      - name: Unggah ke release v0.1.3
-        run: gh release upload v0.1.3 linux-pkg/out/asteros_0.1.3_amd64.deb linux-pkg/out/AsterOS-x86_64.AppImage --clobber -R "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-delta-linux, path: "out-delta/asteros-backend-linux-x86_64" }
+      - name: Unggah ke release v0.1.4
+        run: gh release upload v0.1.4 linux-pkg/out/asteros_0.1.4_amd64.deb linux-pkg/out/AsterOS-x86_64.AppImage --clobber -R "$GITHUB_REPOSITORY"
+
+  delta:
+    # Aset update delta v0.1.4: shell zip + backend per platform +
+    # update-manifest.json (sha256/ukuran dihitung dari berkas asli).
+    # Payload menunjuk aset payload-v0.1.2 yang sama (tidak diunggah
+    # ulang), jadi delta dari v0.1.3 hanya shell+backend.
+    needs: [windows, android, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: asteros-delta-windows, path: delta-in }
+      - uses: actions/download-artifact@v4
+        with: { name: asteros-delta-linux, path: delta-in }
+      - uses: actions/download-artifact@v4
+        with: { name: asteros-delta-android, path: delta-in }
+      - name: Bangun shell zip + update-manifest.json + simulasi delta 0.1.3 -> 0.1.4
+        run: |
+          set -eu
+          ls -l delta-in
+          mkdir -p delta-out
+          cp delta-in/asteros-backend-windows-x86_64.exe delta-in/asteros-backend-linux-x86_64 delta-in/asteros-backend-android-arm64 delta-out/
+          python3 packaging/allinone/build-update-manifest.py \
+            --versi 0.1.4 --repo "$GITHUB_REPOSITORY" \
+            --buat-shell-zip delta-out/asteros-shell.zip \
+            --backend-windows delta-out/asteros-backend-windows-x86_64.exe \
+            --backend-linux delta-out/asteros-backend-linux-x86_64 \
+            --backend-android delta-out/asteros-backend-android-arm64 \
+            --out delta-out/update-manifest.json \
+            --simulasi-dari 0.1.3
+          cat delta-out/update-manifest.json
+          # Verifikasi manifest: payload sha sama payload-manifest,
+          # shell/backend sha cocok berkas asli.
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          man = json.loads(pathlib.Path("delta-out/update-manifest.json").read_text())
+          payload = json.loads(pathlib.Path("packaging/allinone/payload-manifest.json").read_text())
+          assert man["versi"] == "0.1.4"
+          sha_payload = {b["nama"]: b["sha256"] for b in payload["bagian"]}
+          for k in man["komponen"]:
+              assert set(k) == {"nama", "versi", "url", "ukuran", "sha256", "tujuan"}, k
+              berkas = pathlib.Path("delta-out") / k["url"].rsplit("/", 1)[-1]
+              if berkas.exists():
+                  data = berkas.read_bytes()
+                  assert hashlib.sha256(data).hexdigest() == k["sha256"], k["nama"]
+                  assert len(data) == k["ukuran"], k["nama"]
+              else:  # payload: tidak diunggah ulang, sha wajib sama
+                  assert "/payload-v0.1.2/" in k["url"], k
+                  assert sha_payload[berkas.name] == k["sha256"], k["nama"]
+          print("update-manifest.json terverifikasi: shell/backend cocok berkas, payload sama payload-v0.1.2")
+          PY
+      - uses: actions/upload-artifact@v4
+        with: { name: asteros-delta-v0.1.4, path: "delta-out/*" }
+      - name: Unggah aset delta ke release v0.1.4
+        run: gh release upload v0.1.4 delta-out/asteros-shell.zip delta-out/asteros-backend-windows-x86_64.exe delta-out/asteros-backend-linux-x86_64 delta-out/asteros-backend-android-arm64 delta-out/update-manifest.json --clobber -R "$GITHUB_REPOSITORY"

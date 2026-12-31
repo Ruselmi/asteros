@@ -3127,6 +3127,7 @@ const server = createServer(async (req, res) => {
         return json(200, { ok: true, app: "asteros-backend",
           versi: versiSaatIni(), platform: platformHost(),
           port: portAktif, pid: process.pid,
+          sidecar: process.env.ASTER_SIDECAR === "1",
           tinydroidVersiBundel: TD_VERSI, tinydroidLisensi: TD_LISENSI });
       if (url.pathname === "/api/downloads")
         return json(200, { jobs: [...dlJobs.values()].map(jobJson) });
@@ -3823,6 +3824,9 @@ server.listen(portAktif, host, async () => {
   console.log(`AsterOS backend: http://${host}:${portAktif}/  (COOP/COEP, terminal asli, data persisten)`);
   try {
     await ensureData();
+    // Sidecar (anak backend Rust, PORT internal 18787+) tidak boleh
+    // menimpa backend-port.json milik backend utama.
+    if (process.env.ASTER_SIDECAR === "1") return;
     await writeFile(join(dataDir, "backend-port.json"), JSON.stringify({
       app: "asteros-backend", versi: versiSaatIni(),
       platform: platformHost(), port: portAktif, pid: process.pid,

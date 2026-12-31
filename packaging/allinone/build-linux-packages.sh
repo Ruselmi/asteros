@@ -1,12 +1,12 @@
 #!/bin/sh
-# Bangun asteros_0.1.3_amd64.deb + AsterOS-x86_64.AppImage all-in-one.
+# Bangun asteros_0.1.4_amd64.deb + AsterOS-x86_64.AppImage all-in-one.
 # Prasyarat di folder kerja: asteros-backend (binary), asteros-payload.zip,
 # runtime/shell/index.html + runtime/backend/*.mjs (disiapkan workflow).
 # AppImage memakai appimagetool bila ada / diunduh workflow ke ./appimagetool.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 WORK=${1:-linux-pkg}
-VERSION=0.1.3
+VERSION=0.1.4
 mkdir -p "$WORK/out"
 
 stage() { # $1 = akar usr

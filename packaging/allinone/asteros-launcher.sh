@@ -11,7 +11,7 @@ SHARE=${ASTEROS_SHARE:-$HERE/../share/asteros}
 DATA=${ASTER_DATA:-$HOME/.local/share/asteros/data}
 PAYLOAD_DIR=${ASTEROS_PAYLOAD_DIR:-$HOME/.local/share/asteros/payload}
 mkdir -p "$DATA" "$PAYLOAD_DIR"
-if [ ! -f "$PAYLOAD_DIR/.terkstrak-0.1.3" ]; then
+if [ ! -f "$PAYLOAD_DIR/.terkstrak-0.1.4" ]; then
   echo "AsterOS: mengekstrak payload lengkap (sekali saja) ke $PAYLOAD_DIR ..."
   python3 - "$SHARE/asteros-payload.zip" "$PAYLOAD_DIR" <<'PY'
 import pathlib, sys, zipfile
@@ -33,11 +33,11 @@ with zipfile.ZipFile(src) as z:
                 w.write(chunk)
         print("  ", name, target.stat().st_size)
 PY
-  touch "$PAYLOAD_DIR/.terkstrak-0.1.3"
+  touch "$PAYLOAD_DIR/.terkstrak-0.1.4"
 fi
 export ASTER_ROOT=${ASTER_ROOT:-$SHARE/runtime}
 export ASTER_DATA=$DATA
-export ASTER_VERSION=${ASTER_VERSION:-0.1.3}
+export ASTER_VERSION=${ASTER_VERSION:-0.1.4}
 export ASTER_PAYLOAD_DIR=$PAYLOAD_DIR
 # Node terbundel di paket (terminal asli tanpa install Node manual).
 [ -x "$LIB/node" ] && export ASTER_NODE=$LIB/node

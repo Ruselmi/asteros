@@ -1,1 +1,38 @@
-{"bagian":[{"isi":"Linux minimal AsterOS (Alpine/unkernel + container)","nama":"asteros-linux-minimal.tar.gz","sha256":"75f6d374ba6bbad0dbc7c16a18c2c6b4b1486fbcedb09ad64e35d2ae9bd57739","ukuran":40262936},{"isi":"Tinydroid 0.11.1 Apache-2.0 (Windows + Linux) + LICENSE/NOTICE","nama":"asteros-tinydroid-0.11.1.tar.gz","sha256":"0eb237ddf7e6e5222f4a1c31b915587db39040ecea744da6563b55ac5efe4280","ukuran":58188785},{"isi":"alpine-android ramping: Alpine x86_64 + glibc + Droiduin 0.4.8 Apache-2.0 API 35 + cage headless","nama":"asteros-alpine-android-slim.tar.zst","sha256":"2e5d51379a3c9053b0c1a573487ca8c598fcb3e5222cb0b11f2e6006e2544647","ukuran":119576838},{"isi":"ArtCraft office WASM (WordCraft/GridCraft/DeckCraft)","nama":"asteros-artcraft-office.tar.gz","sha256":"6d9180063574d3b70032cfaf782c8d41d769b7ee65689802da22a4a9e9ece596","ukuran":86864242}],"catatanJujur":["Aurora Store login anonymous di alpine-android gagal SSL; CapCut belum tercapai.","Game 3D di alpine-android crash tanpa OpenGL ES (renderer CPU/pixman, tanpa GPU).","Browser di dalam Android butuh komponen WebView Droiduin terpisah, belum terpasang.","Paket Chromium/Servo/dev tetap unduhan opsional terpisah, tidak masuk installer all-in-one ini.","v0.1.3: Node.js resmi dibundel di EXE/.deb/AppImage dan backend mengekstrak linux-minimal dari payload sendiri; terminal APK belum punya runtime Node Android resmi sehingga di APK terminal Linux menampilkan error jujur."],"keterangan":"Satu installer AsterOS berisi semua: shell + backend tertanam di host tiap format, payload terkompresi di bawah ini ditanam sebagai asteros-payload.zip (store, isinya sudah terkompresi) dan diekstrak saat install/first-run. Bagian payload di-host sebagai aset prerelease payload-v0.1.2 (bagian payload sama, dipakai ulang v0.1.3) untuk dibangun CI; checksum di bawah wajib cocok sebelum dibundel.","versi":"0.1.3"}
+{
+  "bagian": [
+    {
+      "isi": "Linux minimal AsterOS (Alpine/unkernel + container)",
+      "nama": "asteros-linux-minimal.tar.gz",
+      "sha256": "75f6d374ba6bbad0dbc7c16a18c2c6b4b1486fbcedb09ad64e35d2ae9bd57739",
+      "ukuran": 40262936
+    },
+    {
+      "isi": "Tinydroid 0.11.1 Apache-2.0 (Windows + Linux) + LICENSE/NOTICE",
+      "nama": "asteros-tinydroid-0.11.1.tar.gz",
+      "sha256": "0eb237ddf7e6e5222f4a1c31b915587db39040ecea744da6563b55ac5efe4280",
+      "ukuran": 58188785
+    },
+    {
+      "isi": "alpine-android ramping: Alpine x86_64 + glibc + Droiduin 0.4.8 Apache-2.0 API 35 + cage headless",
+      "nama": "asteros-alpine-android-slim.tar.zst",
+      "sha256": "2e5d51379a3c9053b0c1a573487ca8c598fcb3e5222cb0b11f2e6006e2544647",
+      "ukuran": 119576838
+    },
+    {
+      "isi": "ArtCraft office WASM (WordCraft/GridCraft/DeckCraft)",
+      "nama": "asteros-artcraft-office.tar.gz",
+      "sha256": "6d9180063574d3b70032cfaf782c8d41d769b7ee65689802da22a4a9e9ece596",
+      "ukuran": 86864242
+    }
+  ],
+  "catatanJujur": [
+    "Aurora Store login anonymous di alpine-android gagal SSL; CapCut belum tercapai.",
+    "Game 3D di alpine-android crash tanpa OpenGL ES (renderer CPU/pixman, tanpa GPU).",
+    "Browser di dalam Android butuh komponen WebView Droiduin terpisah, belum terpasang.",
+    "Paket Chromium/Servo/dev tetap unduhan opsional terpisah, tidak masuk installer all-in-one ini.",
+    "v0.1.3: Node.js resmi dibundel di EXE/.deb/AppImage dan backend mengekstrak linux-minimal dari payload sendiri; terminal APK belum punya runtime Node Android resmi sehingga di APK terminal Linux menampilkan error jujur.",
+    "v0.1.4: payload tidak berubah dari payload-v0.1.2 (sha256/ukuran sama); update delta hanya mengunduh shell+backend platform pengguna lewat update-manifest.json di release v0.1.4, bukan payload ~305 MB lagi. Installer all-in-one tetap berisi semua untuk pasang baru."
+  ],
+  "keterangan": "Satu installer AsterOS berisi semua: shell + backend tertanam di host tiap format, payload terkompresi di bawah ini ditanam sebagai asteros-payload.zip (store, isinya sudah terkompresi) dan diekstrak saat install/first-run. Bagian payload di-host sebagai aset prerelease payload-v0.1.2 (bagian payload sama persis, dipakai ulang v0.1.3 dan v0.1.4) untuk dibangun CI; checksum di bawah wajib cocok sebelum dibundel.",
+  "versi": "0.1.4"
+}

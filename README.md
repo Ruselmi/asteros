@@ -4,7 +4,7 @@ WebOS ringan: shell web satu file + backend Rust (RAM idle ±3 MB) + Linux
 minimal (unkernel/Alpine, boot <1 detik) + Android via Tinydroid (API 30) +
 office ArtCraft (WordCraft/GridCraft/DeckCraft WASM, pengganti LibreOffice).
 
-## Unduh — v0.1.3 SATU installer all-in-one per format
+## Unduh — v0.1.4 SATU installer all-in-one per format
 
 Satu installer berisi semua: shell + backend Rust tertanam + payload
 terkompresi `asteros-payload.zip` (±305 MB: Linux minimal, Tinydroid
@@ -16,7 +16,7 @@ Tidak perlu unduh paket terpisah lagi.
 |---|---|
 | Windows | **`AsterOS-Setup.exe`** — pasang per-pengguna tanpa admin, payload diekstrak saat install |
 | Android | **`AsterOS.apk`** — backend arm64 + payload diekstrak first-run (debug-signed, untuk uji) |
-| Linux Debian/Ubuntu | **`asteros_0.1.3_amd64.deb`** |
+| Linux Debian/Ubuntu | **`asteros_0.1.4_amd64.deb`** |
 | Linux universal | **`AsterOS-x86_64.AppImage`** |
 
 Perbaikan v0.1.3 (bug terminal di laptop asli): Node.js resmi kini
@@ -25,6 +25,19 @@ dari payload sendiri — terminal Alpine asli jalan tanpa install Node
 manual, dibuktikan smoke test CI Windows/Linux (exec ls, PATH tanpa
 Node). Di APK terminal Linux belum punya runtime Node Android resmi,
 jadi menampilkan error jujur.
+
+v0.1.4 — update delta: payload (Linux minimal, Tinydroid,
+alpine-android, ArtCraft, total 304.892.801 byte) tidak berubah dari
+aset `payload-v0.1.2`, jadi update dari v0.1.3 cukup mengunduh
+komponen kecil yang berubah — `asteros-shell.zip` + backend platform
+pengguna — berdasarkan `update-manifest.json` di release v0.1.4
+(sha256/ukuran tiap komponen dihitung CI dari berkas asli; simulasi
+byte delta dicetak di log CI). Installer all-in-one di atas tetap
+berisi semua untuk pasang baru. Smoke CI Windows v0.1.4 juga
+menduduki port sidecar Node 18787 sebelum start (simulasi sisa
+proses lama) dan terminal exec ls wajib tetap jalan, serta Tinydroid
+wajib terdeteksi dari payload terbundel tanpa unduh
+(`GET /api/android/tinydroid/status`).
 
 Batas jujur: Aurora Store login anonymous di alpine-android
 gagal SSL (CapCut belum tercapai), game 3D crash tanpa OpenGL ES

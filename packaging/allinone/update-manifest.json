@@ -1,0 +1,70 @@
+{
+  "versi": "0.1.4",
+  "catatan": "Templat di repo: entri payload asli (aset payload-v0.1.2 yang sama), entri shell/backend sha256+ukuran diisi CI dari berkas hasil build (build-update-manifest.py) lalu diunggah sebagai aset update-manifest.json di release v0.1.4; manifest rilis itulah yang dipakai updater.",
+  "komponen": [
+    {
+      "nama": "shell",
+      "versi": "0.1.4",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.4/asteros-shell.zip",
+      "ukuran": 0,
+      "sha256": "",
+      "tujuan": "runtime"
+    },
+    {
+      "nama": "backend-windows",
+      "versi": "0.1.4",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.4/asteros-backend-windows-x86_64.exe",
+      "ukuran": 0,
+      "sha256": "",
+      "tujuan": "backend/asteros-backend.exe"
+    },
+    {
+      "nama": "backend-linux",
+      "versi": "0.1.4",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.4/asteros-backend-linux-x86_64",
+      "ukuran": 0,
+      "sha256": "",
+      "tujuan": "backend/asteros-backend"
+    },
+    {
+      "nama": "backend-android",
+      "versi": "0.1.4",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/v0.1.4/asteros-backend-android-arm64",
+      "ukuran": 0,
+      "sha256": "",
+      "tujuan": "jniLibs/arm64-v8a/libasteros-backend.so"
+    },
+    {
+      "nama": "linux-minimal",
+      "versi": "0.1.2",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/payload-v0.1.2/asteros-linux-minimal.tar.gz",
+      "ukuran": 40262936,
+      "sha256": "75f6d374ba6bbad0dbc7c16a18c2c6b4b1486fbcedb09ad64e35d2ae9bd57739",
+      "tujuan": "payload/asteros-linux-minimal.tar.gz"
+    },
+    {
+      "nama": "tinydroid",
+      "versi": "0.11.1",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/payload-v0.1.2/asteros-tinydroid-0.11.1.tar.gz",
+      "ukuran": 58188785,
+      "sha256": "0eb237ddf7e6e5222f4a1c31b915587db39040ecea744da6563b55ac5efe4280",
+      "tujuan": "payload/asteros-tinydroid-0.11.1.tar.gz"
+    },
+    {
+      "nama": "alpine-android",
+      "versi": "0.1.2",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/payload-v0.1.2/asteros-alpine-android-slim.tar.zst",
+      "ukuran": 119576838,
+      "sha256": "2e5d51379a3c9053b0c1a573487ca8c598fcb3e5222cb0b11f2e6006e2544647",
+      "tujuan": "payload/asteros-alpine-android-slim.tar.zst"
+    },
+    {
+      "nama": "artcraft",
+      "versi": "0.1.2",
+      "url": "https://github.com/Ruselmi/asteros/releases/download/payload-v0.1.2/asteros-artcraft-office.tar.gz",
+      "ukuran": 86864242,
+      "sha256": "6d9180063574d3b70032cfaf782c8d41d769b7ee65689802da22a4a9e9ece596",
+      "tujuan": "payload/asteros-artcraft-office.tar.gz"
+    }
+  ]
+}

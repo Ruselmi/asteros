@@ -685,7 +685,7 @@ class MainActivity : Activity() {
         private const val PORT_AKHIR = 8796
         // Samakan dengan versionName/versionCode di app/build.gradle.kts
         // (penanda ekstrak assets runtime).
-        private const val VERSION_NAME = "0.1.2"
-        private const val VERSION_CODE = 3
+        private const val VERSION_NAME = "0.1.4"
+        private const val VERSION_CODE = 5
     }
 }
