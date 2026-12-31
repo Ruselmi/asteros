@@ -2144,26 +2144,33 @@ Pilih container di atas. Ketik "help".</div>
     if(line==="help"){print('Perintah apa pun dijalankan asli di container terpilih.\nContoh: uname -a · apk --version (alpine) · opkg --version (openwrt) · aster-net list (host)\nKhusus shell: status · containers · net · clear · help');return}
     if(line==="status"||line==="containers"||line==="net"){
       const d=await asterApi(line==="status"?"/api/status":"/api/containers");
-      if(!d)return print("backend tidak terhubung (shell dibuka sebagai file / server mati). Jalankan: node backend/server.mjs");
+      if(!d)return print("backend AsterOS tidak menjawab — tutup dan buka lagi aplikasi AsterOS, lalu coba lagi.");
       if(line==="status")print(`kernel ${d.kernel.nama} ${d.kernel.linux} ${d.kernel.arsitektur}\nhost ${d.host.nama} · Linux utama ${d.linuxUtama.nama} ${d.linuxUtama.versi} (${d.linuxUtama.manajerPaket})\nAndroid ${d.android.nama} API ${d.android.api} · zram ${d.zram.ukuranMB}M ${d.zram.algoritma} · terminal asli ${d.terminal&&d.terminal.asli?"aktif":"-"}`);
       else if(line==="containers")print(d.containers.map(x=>`${x.nama.padEnd(12)} ${x.os} ${x.versi} · ${x.ukuranMB} MB · ${x.manajerPaket} · ${x.peran}`).join("\n"));
       else print(d.jaringanLokal.map(x=>`${x.nama} -> ${x.alamat} (${x.peran})`).join("\n"));
       return;
     }
-    inp.disabled=true;print("…");
+    inp.disabled=true;print("… (menyiapkan Linux asli, pertama kali bisa agak lama)");
+    let galatTerakhir="";
     if(!sessions[cur]){
-      const s=await asterApi("/api/terminal/session",{method:"POST",timeout:120000,body:{container:cur}});
-      if(s&&s.id)sessions[cur]=s.id;
+      const s=await asterApiFull("/api/terminal/session",{method:"POST",timeout:180000,body:{container:cur}});
+      if(s.ok&&s.data&&s.data.id)sessions[cur]=s.data.id;
+      else galatTerakhir=s.error||"sesi terminal gagal";
     }
-    let d=sessions[cur]?await asterApi("/api/terminal/send",{method:"POST",timeout:60000,body:{id:sessions[cur],data:line}}):null;
+    let d=null;
+    if(sessions[cur]){
+      const r=await asterApiFull("/api/terminal/send",{method:"POST",timeout:120000,body:{id:sessions[cur],data:line}});
+      if(r.ok)d=r.data;else galatTerakhir=r.error||galatTerakhir;
+    }
     if(d&&d.ended)delete sessions[cur];
     if(!d){ // fallback exec sekali-jalan bila PTY gagal
-      d=await asterApi("/api/exec",{method:"POST",timeout:60000,body:{container:cur,command:line}});
-      if(d){d.output=(d.stdout||"")+(d.stderr||"");if(d.error)d.output+="galat: "+d.error}
+      const r=await asterApiFull("/api/exec",{method:"POST",timeout:180000,body:{container:cur,command:line}});
+      if(r.ok){d=r.data;d.output=(d.stdout||"")+(d.stderr||"");if(d.error)d.output+="galat: "+d.error}
+      else galatTerakhir=r.error||galatTerakhir;
     }
     inp.disabled=false;inp.focus();
-    out.textContent=out.textContent.replace(/\n…$/,"");
-    if(!d)return print("backend tidak terhubung — terminal asli butuh server. Jalankan: node backend/server.mjs lalu buka http://127.0.0.1:8787/");
+    out.textContent=out.textContent.replace(/\n… \(menyiapkan Linux asli, pertama kali bisa agak lama\)$/,"");
+    if(!d)return print("Terminal Linux gagal: "+(galatTerakhir||"backend tidak menjawab")+"\nCoba lagi: ketik perintah yang sama sekali lagi. Bila tetap gagal, pasang ulang AsterOS dari installer resmi (Node sudah terbundel, tidak perlu install manual).");
     // Output PTY memuat echo perintah + prompt; buang baris echo pertama.
     let txt=String(d.output||"").replace(/^\s*\n/,"");
     const lines=txt.split("\n");

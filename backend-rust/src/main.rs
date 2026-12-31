@@ -2382,11 +2382,119 @@ fn resolve_webapp(url_input: &str) -> R<Value> {
 }
 
 /* ---------- sidecar Node khusus unkernel (lazy) ---------- */
+// Bug v0.1.2 Windows asli: installer all-in-one hanya mengekstrak
+// payload.zip ke folder payload (isi linux-minimal masih .tar.gz) dan
+// tidak membundel node.exe, jadi terminal gagal di laptop tanpa Node
+// (CI lolos karena runner punya Node). Perbaikan v0.1.3: Node resmi
+// dibundel installer (ASTER_NODE dari host/launcher) dan backend
+// mengekstrak asteros-linux-minimal.tar.gz dari payload ke
+// data/linux-runtime sendiri sebelum sidecar jalan.
+fn exe_dir() -> PathBuf {
+    std::env::current_exe().ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+fn cari_node(app: &App) -> String {
+    if let Ok(n) = std::env::var("ASTER_NODE") {
+        if !n.trim().is_empty() { return n; }
+    }
+    let nama = if cfg!(windows) { "node.exe" } else { "node" };
+    let exe = exe_dir();
+    let kandidat = [
+        exe.join(nama), exe.join("node").join(nama),
+        exe.join("../node").join(nama),
+        app.root.join(nama), app.root.join("node").join(nama),
+        app.data.join("node").join(nama),
+    ];
+    for k in kandidat { if k.is_file() { return k.display().to_string(); } }
+    nama.to_string() // fallback PATH (pengembangan)
+}
+fn linux_runtime_siap(dir: &Path) -> bool {
+    dir.join("unkernel-test/package/dist/node.mjs").is_file()
+        && dir.join("linux/aster-buildroot.ext4").is_file()
+}
+fn ensure_linux_runtime(app: &App) -> Result<PathBuf, String> {
+    if let Ok(d) = std::env::var("ASTER_LINUX_ROOT") {
+        let p = PathBuf::from(&d);
+        if linux_runtime_siap(&p) { return Ok(p); }
+    }
+    if linux_runtime_siap(&app.root) { return Ok(app.root.clone()); }
+    let tujuan = app.data.join("linux-runtime");
+    if linux_runtime_siap(&tujuan) { return Ok(tujuan); }
+    // Cari arsip linux-minimal di payload installer.
+    let exe = exe_dir();
+    let mut basis: Vec<PathBuf> = vec![];
+    if let Ok(d) = std::env::var("ASTER_PAYLOAD_DIR") { basis.push(PathBuf::from(d)); }
+    if let Ok(d) = std::env::var("ASTER_HOME") { basis.push(PathBuf::from(d).join("payload")); }
+    basis.extend([
+        exe.join("payload"), exe.join("../payload"),
+        app.root.join("payload"), app.root.join("../payload"),
+        app.data.join("payload"), app.data.join("../payload"),
+        app.root.clone(), app.data.clone(),
+    ]);
+    let mut arsip: Option<PathBuf> = None;
+    let mut dicari: Vec<String> = vec![];
+    for b in &basis {
+        for rel in ["payload/asteros-linux-minimal.tar.gz",
+                    "asteros-linux-minimal.tar.gz"] {
+            let k = b.join(rel);
+            dicari.push(k.display().to_string());
+            if k.is_file() { arsip = Some(k); break; }
+        }
+        if arsip.is_some() { break; }
+    }
+    let arsip = arsip.ok_or_else(|| format!(
+        "paket Linux minimal (asteros-linux-minimal.tar.gz) tidak ditemukan di payload installer; dicari di: {}",
+        dicari.join(", ")))?;
+    std::fs::create_dir_all(&tujuan)
+        .map_err(|e| format!("gagal membuat {}: {e}", tujuan.display()))?;
+    // tar sistem: Windows 10 1803+ punya System32\tar.exe, Linux/Android
+    // punya tar. Ekstrak ke folder sementara lalu pindah supaya folder
+    // setengah jadi tidak dianggap siap.
+    let tmp = app.data.join("linux-runtime.tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)
+        .map_err(|e| format!("gagal membuat {}: {e}", tmp.display()))?;
+    let tar = if cfg!(windows) {
+        std::env::var("SystemRoot")
+            .map(|s| format!("{s}\\System32\\tar.exe"))
+            .unwrap_or_else(|_| "tar.exe".into())
+    } else { "tar".into() };
+    let mut cmd = Command::new(&tar);
+    cmd.arg("-xzf").arg(&arsip).arg("-C").arg(&tmp)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!(
+        "gagal menjalankan tar sistem ({tar}) untuk mengekstrak {}: {e}",
+        arsip.display()))?;
+    if !out.status.success() || !linux_runtime_siap(&tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!(
+            "ekstrak {} gagal (kode {:?}): {}",
+            arsip.display(), out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let _ = std::fs::remove_dir_all(&tujuan);
+    std::fs::rename(&tmp, &tujuan)
+        .map_err(|e| format!("gagal memindah runtime Linux ke {}: {e}", tujuan.display()))?;
+    Ok(tujuan)
+}
 fn ensure_sidecar(app: &App) -> R<u16> {
     if sidecar_running(app) { return Ok(app.sidecar_port); }
     let server = app.root.join("backend/server.mjs");
-    let node = std::env::var("ASTER_NODE").unwrap_or_else(|_| "node".into());
+    if !server.is_file() {
+        return err(503, &format!(
+            "sidecar terminal tidak terbundel: {} tidak ada — pasang ulang AsterOS dari installer resmi",
+            server.display()));
+    }
+    let node = cari_node(app);
     ensure_data(app);
+    let linux_root = ensure_linux_runtime(app)
+        .map_err(|e| ApiErr(503, format!("runtime Linux terminal belum siap: {e}")))?;
     let log_path = app.data.join("backend-sidecar.log");
     let log = std::fs::OpenOptions::new().create(true).append(true)
         .open(&log_path).ok();
@@ -2398,6 +2506,7 @@ fn ensure_sidecar(app: &App) -> R<u16> {
         .env("ASTER_DATA", &app.data)
         .env("ASTER_PLATFORM", platform_host())
         .env("ASTER_SIDECAR", "1")
+        .env("ASTER_LINUX_ROOT", &linux_root)
         .current_dir(&app.root)
         .stdin(Stdio::null())
         .stdout(log.map(Stdio::from).unwrap_or_else(Stdio::null))
@@ -2408,8 +2517,8 @@ fn ensure_sidecar(app: &App) -> R<u16> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd.spawn().map_err(|e| ApiErr(503,
-        format!("sidecar Node (unkernel) gagal jalan: {} — pasang Node.js atau set ASTER_NODE (log: {})",
-            e, log_path.display())))?;
+        format!("runtime Node terbundel gagal jalan ({node}): {e} — pasang ulang AsterOS dari installer resmi, tidak perlu install Node manual (log: {})",
+            log_path.display())))?;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -4891,6 +5000,18 @@ fn main() {
         mulai: Instant::now(),
     });
     ensure_data(&app);
+    // Hangatkan ekstrak runtime Linux di latar supaya klik Terminal
+    // pertama tidak menunggu ekstrak payload; kegagalan dicatat dan
+    // dilaporkan jujur saat terminal dipakai (ensure_sidecar).
+    {
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            match ensure_linux_runtime(&app2) {
+                Ok(d) => println!("runtime Linux terminal siap: {}", d.display()),
+                Err(e) => eprintln!("runtime Linux terminal belum siap: {e}"),
+            }
+        });
+    }
     // Berkas port: host/shell/manual bisa menemukan backend yang benar
     // (identitas + port + pid), bukan menebak 8787.
     write_json_file(&app.data.join("backend-port.json"), &json!({

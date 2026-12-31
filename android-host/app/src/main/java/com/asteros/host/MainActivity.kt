@@ -366,6 +366,7 @@ class MainActivity : Activity() {
                         put("ASTER_PLATFORM", "android")
                         put("PORT", chosen.toString())
                         put("ASTER_NODE_PORT", (18787 + (chosen - PORT_AWAL)).toString())
+                        put("ASTER_PAYLOAD_DIR", File(filesDir, "payload").absolutePath)
                         put("HOME", filesDir.absolutePath)
                         put("TMPDIR", cacheDir.absolutePath)
                     }

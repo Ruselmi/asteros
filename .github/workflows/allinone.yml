@@ -35,6 +35,17 @@ jobs:
           cd ../..
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item host-tauri/src-tauri/target/release/asteros-host.exe out/AsterOS.exe
+      - name: Unduh Node.js resmi Windows (terbundel, checksum diverifikasi)
+        shell: pwsh
+        run: |
+          $ver = "v22.14.0"
+          Invoke-WebRequest "https://nodejs.org/dist/$ver/win-x64/node.exe" -OutFile node.exe
+          Invoke-WebRequest "https://nodejs.org/dist/$ver/SHASUMS256.txt" -OutFile SHASUMS256.txt
+          $want = (Select-String -Path SHASUMS256.txt -Pattern "win-x64/node.exe").Line.Split(" ")[0]
+          $got = (Get-FileHash node.exe -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "checksum node.exe tidak cocok: $got != $want" }
+          Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$ver/LICENSE" -OutFile LICENSE-node.txt
+          & .\node.exe --version
       - name: Build AsterOS-Setup.exe all-in-one (NSIS)
         shell: pwsh
         run: |
@@ -43,9 +54,11 @@ jobs:
           if (-not (Test-Path $makensis)) { $makensis = (Get-Command makensis).Source }
           $src = (Resolve-Path out/AsterOS.exe).Path
           $payload = (Resolve-Path asteros-payload.zip).Path
+          $nodeExe = (Resolve-Path node.exe).Path
+          $nodeLic = (Resolve-Path LICENSE-node.txt).Path
           $icon = (Resolve-Path host-tauri/src-tauri/icons/icon.ico).Path
           $outFile = Join-Path (Resolve-Path out).Path "AsterOS-Setup.exe"
-          & $makensis "/DSRC_EXE=$src" "/DPAYLOAD_ZIP=$payload" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" "/DVERSION=0.1.2" installer/windows/asteros-allinone.nsi
+          & $makensis "/DSRC_EXE=$src" "/DPAYLOAD_ZIP=$payload" "/DOUT_FILE=$outFile" "/DICON_FILE=$icon" "/DVERSION=0.1.3" "/DNODE_EXE=$nodeExe" "/DNODE_LICENSE=$nodeLic" installer/windows/asteros-allinone.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item out/AsterOS-Setup.exe | Select-Object Name, Length
           (Get-FileHash out/AsterOS-Setup.exe -Algorithm SHA256).Hash
@@ -62,10 +75,15 @@ jobs:
                            "$dir\payload\payload\asteros-artcraft-office.tar.gz",
                            "$dir\payload\payload\licenses\LICENSE-TINYDROID.txt",
                            "$dir\payload\payload\licenses\LICENSE-DROIDUIN.txt",
+                           "$dir\node\node.exe",
                            "$dir\Uninstall.exe")) {
             if (-not (Test-Path $f)) { throw "tidak terpasang/terekstrak: $f" }
             Write-Host "OK $f $((Get-Item $f).Length)"
           }
+          # Bukti tanpa Node manual: PATH dipangkas (runner CI punya
+          # Node; laptop Rayhan tidak) sebelum AsterOS jalan.
+          $pathAsli = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $p = Start-Process -FilePath "$dir\AsterOS.exe" -PassThru
           try {
             $port = & pwsh -NoProfile -File installer/windows/uji-backend.ps1 -TimeoutSec 60 |
@@ -73,8 +91,9 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or -not $port) { throw "AsterOS all-in-one: backend tidak sehat" }
             $health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/health" -UseBasicParsing
             Write-Host "Health: $($health.Content)"
-            if ($health.Content -notmatch '"versi":\s*"0\.1\.2"') { throw "versi backend bukan 0.1.2" }
+            if ($health.Content -notmatch '"versi":\s*"0\.1\.2"') { throw "versi backend bukan 0.1.3" }
           } finally {
+            $env:PATH = $pathAsli
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             Get-Process asteros-backend* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
@@ -85,9 +104,9 @@ jobs:
           Write-Host "Smoke Windows all-in-one OK"
       - uses: actions/upload-artifact@v4
         with: { name: asteros-allinone-windows, path: "out/AsterOS-Setup.exe" }
-      - name: Unggah ke release v0.1.2
+      - name: Unggah ke release v0.1.3
         shell: bash
-        run: gh release upload v0.1.2 out/AsterOS-Setup.exe --clobber -R "$GITHUB_REPOSITORY"
+        run: gh release upload v0.1.3 out/AsterOS-Setup.exe --clobber -R "$GITHUB_REPOSITORY"
   android:
     runs-on: ubuntu-latest
     steps:
@@ -142,8 +161,8 @@ jobs:
           echo "APK all-in-one OK: payload + shell + backend arm64 terbawa"
       - uses: actions/upload-artifact@v4
         with: { name: asteros-allinone-android, path: "out/AsterOS.apk" }
-      - name: Unggah ke release v0.1.2
-        run: gh release upload v0.1.2 out/AsterOS.apk --clobber -R "$GITHUB_REPOSITORY"
+      - name: Unggah ke release v0.1.3
+        run: gh release upload v0.1.3 out/AsterOS.apk --clobber -R "$GITHUB_REPOSITORY"
   linux:
     runs-on: ubuntu-latest
     steps:
@@ -156,6 +175,16 @@ jobs:
           mkdir -p runtime/shell runtime/backend
           cp shell/index.html runtime/shell/index.html
           cp backend/server.mjs backend/monitor-live.mjs runtime/backend/
+      - name: Unduh Node.js resmi Linux (terbundel, checksum diverifikasi)
+        run: |
+          ver=v22.14.0
+          curl -fLO "https://nodejs.org/dist/$ver/node-$ver-linux-x64.tar.xz"
+          curl -fLO "https://nodejs.org/dist/$ver/SHASUMS256.txt"
+          grep "node-$ver-linux-x64.tar.xz" SHASUMS256.txt | sha256sum -c -
+          mkdir -p node-bin
+          tar -xJf "node-$ver-linux-x64.tar.xz" -C node-bin --strip-components=2 "node-$ver-linux-x64/bin/node"
+          tar -xJf "node-$ver-linux-x64.tar.xz" -C node-bin --strip-components=1 "node-$ver-linux-x64/LICENSE"
+          ./node-bin/node --version; ls -l node-bin
       - name: Build backend + .deb + AppImage
         run: |
           (cd backend-rust && cargo build --release)
@@ -164,12 +193,12 @@ jobs:
           chmod +x appimagetool
           sh packaging/allinone/build-linux-packages.sh linux-pkg
           ls -l linux-pkg/out; sha256sum linux-pkg/out/*
-      - name: Smoke test .deb (ekstrak, payload first-run, backend sehat 0.1.2)
+      - name: Smoke test .deb (ekstrak, payload first-run, backend sehat 0.1.3)
         run: |
           set -eu
-          dpkg-deb -c linux-pkg/out/asteros_0.1.2_amd64.deb | grep -E "payload|asteros-backend|licenses" | head
+          dpkg-deb -c linux-pkg/out/asteros_0.1.3_amd64.deb | grep -E "payload|asteros-backend|licenses" | head
           rm -rf /tmp/debtest && mkdir -p /tmp/debtest/root /tmp/debtest/home
-          dpkg-deb -x linux-pkg/out/asteros_0.1.2_amd64.deb /tmp/debtest/root
+          dpkg-deb -x linux-pkg/out/asteros_0.1.3_amd64.deb /tmp/debtest/root
           HOME=/tmp/debtest/home ASTEROS_LIB=/tmp/debtest/root/usr/lib/asteros \
             ASTEROS_SHARE=/tmp/debtest/root/usr/share/asteros \
             ASTEROS_NO_BROWSER=1 PORT=8899 \
@@ -180,8 +209,14 @@ jobs:
             sleep 1
           done
           cat /tmp/debtest/log; cat /tmp/debtest/health; echo
-          grep -q '"versi": "0.1.2"' /tmp/debtest/health || grep -q '"versi":"0.1.2"' /tmp/debtest/health
+          grep -q '"versi": "0.1.3"' /tmp/debtest/health || grep -q '"versi":"0.1.3"' /tmp/debtest/health
           curl -sf http://127.0.0.1:8899/ -o /dev/null && echo "shell 200"
+          curl -sf -m 300 -X POST -H 'content-type: application/json' \
+            -d '{"container":"alpine","command":"ls /; echo ASTER-TERMINAL-OK"}' \
+            http://127.0.0.1:8899/api/exec > /tmp/debtest/exec.json
+          cat /tmp/debtest/exec.json; echo
+          grep -q ASTER-TERMINAL-OK /tmp/debtest/exec.json
+          echo "Terminal Alpine asli OK (.deb)"
           ls -l /tmp/debtest/home/.local/share/asteros/payload/
           test -f /tmp/debtest/home/.local/share/asteros/payload/asteros-tinydroid-0.11.1.tar.gz
           test -f /tmp/debtest/home/.local/share/asteros/payload/licenses/LICENSE-DROIDUIN.txt
@@ -206,5 +241,5 @@ jobs:
           echo "Smoke AppImage all-in-one OK"
       - uses: actions/upload-artifact@v4
         with: { name: asteros-allinone-linux, path: "linux-pkg/out/*" }
-      - name: Unggah ke release v0.1.2
-        run: gh release upload v0.1.2 linux-pkg/out/asteros_0.1.2_amd64.deb linux-pkg/out/AsterOS-x86_64.AppImage --clobber -R "$GITHUB_REPOSITORY"
+      - name: Unggah ke release v0.1.3
+        run: gh release upload v0.1.3 linux-pkg/out/asteros_0.1.3_amd64.deb linux-pkg/out/AsterOS-x86_64.AppImage --clobber -R "$GITHUB_REPOSITORY"

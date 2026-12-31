@@ -4,7 +4,7 @@ WebOS ringan: shell web satu file + backend Rust (RAM idle ±3 MB) + Linux
 minimal (unkernel/Alpine, boot <1 detik) + Android via Tinydroid (API 30) +
 office ArtCraft (WordCraft/GridCraft/DeckCraft WASM, pengganti LibreOffice).
 
-## Unduh — v0.1.2 SATU installer all-in-one per format
+## Unduh — v0.1.3 SATU installer all-in-one per format
 
 Satu installer berisi semua: shell + backend Rust tertanam + payload
 terkompresi `asteros-payload.zip` (±305 MB: Linux minimal, Tinydroid
@@ -16,10 +16,17 @@ Tidak perlu unduh paket terpisah lagi.
 |---|---|
 | Windows | **`AsterOS-Setup.exe`** — pasang per-pengguna tanpa admin, payload diekstrak saat install |
 | Android | **`AsterOS.apk`** — backend arm64 + payload diekstrak first-run (debug-signed, untuk uji) |
-| Linux Debian/Ubuntu | **`asteros_0.1.2_amd64.deb`** |
+| Linux Debian/Ubuntu | **`asteros_0.1.3_amd64.deb`** |
 | Linux universal | **`AsterOS-x86_64.AppImage`** |
 
-Batas jujur v0.1.2: Aurora Store login anonymous di alpine-android
+Perbaikan v0.1.3 (bug terminal di laptop asli): Node.js resmi kini
+terbundel di EXE/.deb/AppImage dan backend mengekstrak Linux minimal
+dari payload sendiri — terminal Alpine asli jalan tanpa install Node
+manual, dibuktikan smoke test CI Windows/Linux (exec ls, PATH tanpa
+Node). Di APK terminal Linux belum punya runtime Node Android resmi,
+jadi menampilkan error jujur.
+
+Batas jujur: Aurora Store login anonymous di alpine-android
 gagal SSL (CapCut belum tercapai), game 3D crash tanpa OpenGL ES
 (renderer CPU), browser di dalam Android butuh komponen WebView
 Droiduin terpisah. Paket Chromium/Servo/dev tetap unduhan opsional.

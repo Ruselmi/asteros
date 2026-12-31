@@ -13,11 +13,17 @@ Unicode True
 !ifndef PAYLOAD_ZIP
   !define PAYLOAD_ZIP "asteros-payload.zip"
 !endif
+!ifndef NODE_EXE
+  !define NODE_EXE "node.exe"
+!endif
+!ifndef NODE_LICENSE
+  !define NODE_LICENSE "LICENSE-node.txt"
+!endif
 !ifndef OUT_FILE
   !define OUT_FILE "AsterOS-Setup.exe"
 !endif
 !ifndef VERSION
-  !define VERSION "0.1.2"
+  !define VERSION "0.1.3"
 !endif
 
 Name "AsterOS"
@@ -49,6 +55,13 @@ Section "AsterOS all-in-one" SecMain
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File "/oname=AsterOS.exe" "${SRC_EXE}"
+  ; Node.js resmi terbundel: terminal Linux asli jalan tanpa
+  ; pengguna install Node manual (bug v0.1.2 di laptop asli).
+  CreateDirectory "$INSTDIR\node"
+  SetOutPath "$INSTDIR\node"
+  File "/oname=node.exe" "${NODE_EXE}"
+  File "/oname=LICENSE-node.txt" "${NODE_LICENSE}"
+  SetOutPath "$INSTDIR"
   SetCompress off
   File "/oname=asteros-payload.zip" "${PAYLOAD_ZIP}"
   SetCompress auto
@@ -83,6 +96,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\AsterOS\Copot AsterOS.lnk"
   RMDir "$SMPROGRAMS\AsterOS"
   RMDir /r "$INSTDIR\payload"
+  RMDir /r "$INSTDIR\node"
   Delete "$INSTDIR\asteros-payload.zip"
   Delete "$INSTDIR\AsterOS.exe"
   Delete "$INSTDIR\asteros-installed.txt"

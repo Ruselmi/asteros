@@ -315,6 +315,27 @@ fn spawn_backend(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
+    // Node terbundel installer (node/node.exe di samping AsterOS.exe)
+    // + folder payload: terminal asli tidak butuh Node manual.
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+        for cand in [
+            exe_dir.join("node").join(node_name),
+            exe_dir.join(node_name),
+        ] {
+            if cand.is_file() {
+                cmd.env("ASTER_NODE", &cand);
+                break;
+            }
+        }
+        let payload = exe_dir.join("payload");
+        if payload.is_dir() {
+            cmd.env("ASTER_PAYLOAD_DIR", &payload);
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

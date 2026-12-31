@@ -1,12 +1,12 @@
 #!/bin/sh
-# Bangun asteros_0.1.2_amd64.deb + AsterOS-x86_64.AppImage all-in-one.
+# Bangun asteros_0.1.3_amd64.deb + AsterOS-x86_64.AppImage all-in-one.
 # Prasyarat di folder kerja: asteros-backend (binary), asteros-payload.zip,
 # runtime/shell/index.html + runtime/backend/*.mjs (disiapkan workflow).
 # AppImage memakai appimagetool bila ada / diunduh workflow ke ./appimagetool.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 WORK=${1:-linux-pkg}
-VERSION=0.1.2
+VERSION=0.1.3
 mkdir -p "$WORK/out"
 
 stage() { # $1 = akar usr
@@ -15,6 +15,11 @@ stage() { # $1 = akar usr
            "$1/share/doc/asteros/licenses"
   cp asteros-backend "$1/lib/asteros/asteros-backend"
   chmod 755 "$1/lib/asteros/asteros-backend"
+  # Node resmi terbundel (workflow mengunduh+verifikasi checksum):
+  # terminal Linux asli tanpa install Node manual.
+  cp node-bin/node "$1/lib/asteros/node"
+  chmod 755 "$1/lib/asteros/node"
+  cp node-bin/LICENSE "$1/share/doc/asteros/licenses/LICENSE-NODE.txt"
   cp "$ROOT/packaging/allinone/asteros-launcher.sh" "$1/lib/asteros/asteros-launcher"
   chmod 755 "$1/lib/asteros/asteros-launcher"
   cp asteros-payload.zip "$1/share/asteros/asteros-payload.zip"

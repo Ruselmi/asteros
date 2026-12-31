@@ -21,8 +21,12 @@ import { hostLive, storageInfo, parseGuestMonitor } from "./monitor-live.mjs";
 const root = process.env.ASTER_ROOT ? resolve(process.env.ASTER_ROOT)
   : join(dirname(fileURLToPath(import.meta.url)), "..");
 const shellFile = join(root, "shell", "index.html");
-const optDir = join(root, "buildroot", "overlay", "opt");
-const asterNetFile = join(root, "buildroot", "overlay", "etc", "aster-net");
+// Runtime Linux (unkernel+image+overlay) bisa di folder terpisah hasil
+// ekstrak payload oleh backend Rust (data/linux-runtime), karena root
+// instalasi bisa read-only / hanya berisi shell+backend tertanam.
+const linuxRoot = process.env.ASTER_LINUX_ROOT ? resolve(process.env.ASTER_LINUX_ROOT) : root;
+const optDir = join(linuxRoot, "buildroot", "overlay", "opt");
+const asterNetFile = join(linuxRoot, "buildroot", "overlay", "etc", "aster-net");
 const dataDir = resolve(process.env.ASTER_DATA || join(root, "data"));
 const port = Number(process.env.PORT || 8787);
 const host = "127.0.0.1"; // sengaja dikunci: exec/file tidak boleh terekspos LAN
@@ -179,7 +183,7 @@ let ramLastDecision = { waktu: new Date().toISOString(), sumber: "awal", aksi: "
 async function getVm() {
   if (vm) return vm;
   const t = Date.now();
-  const mod = await import(pathToFileURL(join(root, "unkernel-test", "package", "dist", "node.mjs")).href);
+  const mod = await import(pathToFileURL(join(linuxRoot, "unkernel-test", "package", "dist", "node.mjs")).href);
   // Jaringan guest: eth0 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3.
   // Host hanya bisa keluar lewat proxy, jadi HTTP ke mirror Alpine dijawab
   // fetch host (fetchRoutes); apk tetap memverifikasi tanda tangan paket.
@@ -204,7 +208,7 @@ async function getVm() {
     mounts[`/opt/${c}/mnt/aster`] = mod.nodeFs(dataDir);
   mounts["/opt/alpine/var/cache/apk"] = mod.nodeFs(apkCacheDir);
   vm = await mod.createKernel({
-    distro: join(root, "linux", "aster-buildroot.ext4"),
+    distro: join(linuxRoot, "linux", "aster-buildroot.ext4"),
     memoryMiB: guestRamMiB, cpus: osSettings.linux.cpus, mounts, ...(net ? { net } : {}),
   });
   vmBootMs = Date.now() - t;
